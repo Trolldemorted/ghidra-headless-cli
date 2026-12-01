@@ -716,9 +716,7 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             // The server names the addresses where the edited type is applied
             // to memory. `print_show` reads the DTM, which is the one place a
             // stale applied instance does NOT show up — so surface it.
-            if let Some(w) = response.get("warning").and_then(Json::as_str) {
-                log::warn!("{}", w);
-            }
+            // (client.invoke has already logged the response's `warning`.)
             print_show(&response, false)?;
             Ok(())
         }

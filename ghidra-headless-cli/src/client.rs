@@ -120,6 +120,11 @@ impl Client {
                     .unwrap_or(false);
                 if success {
                     log::debug!("server reported success");
+                    // A warning means: done, but not everything you may
+                    // assume. Shown for every command, never swallowed.
+                    if let Some(w) = response.get("warning").and_then(Json::as_str) {
+                        log::warn!("{}", w);
+                    }
                     Ok(response)
                 } else {
                     // Emit the server's error verbatim, no post-processing.

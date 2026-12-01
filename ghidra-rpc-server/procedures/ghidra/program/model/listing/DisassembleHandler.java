@@ -66,8 +66,14 @@ public final class DisassembleHandler implements RpcProcedure {
                 renderEolComments(insn)));
         }
 
-        return new DisassembleResponse(function.getName(),
+        DisassembleResponse resp = new DisassembleResponse(function.getName(),
             function.getEntryPoint().toString(), instructions.size(), instructions);
+        if (instructions.isEmpty() && !function.isExternal()) {
+            resp.warning = "Function " + function.getName() + " @ " + function.getEntryPoint()
+                + " has no instructions: its entry was never disassembled. Repair with "
+                + "`function create --address " + function.getEntryPoint() + "`.";
+        }
+        return resp;
     }
 
     /** Disassembly does not change the program, so no check-in is required. */

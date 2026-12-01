@@ -28,6 +28,12 @@ import procedures.ghidra.app.cmd.disassemble.DisassembleCommandHandler;
  * something to clear silently. {@code disassembled} in the response is the
  * number of instructions that step created (absent when it was not needed).
  *
+ * <p><b>Repair.</b> The same applies when a function already exists at the
+ * entry but has no instruction there (made before this handler disassembled,
+ * or by another tool): the entry is disassembled and the body recomputed on
+ * the existing function object, so name and signature survive.
+ * {@code repairedBodyBytes} reports the new body size.
+ *
  * <p><b>No-op guard.</b> {@link CreateFunctionCmd#applyTo} returns {@code true}
  * for an address that is already inside an existing function — even when the
  * caller passed a {@code --name} that does not match the existing function's
@@ -48,9 +54,13 @@ public final class CreateFunctionCmdHandler implements RpcProcedure {
         String name = RpcContext.optStr(req, "name"); // null -> default name
         Listing listing = ctx.program().getListing();
         Integer disassembled = null;
-        if (entry.isMemoryAddress() && listing.getInstructionContaining(entry) == null
-                && ctx.program().getFunctionManager().getFunctionAt(entry) == null) {
+        Function empty = null;
+        if (entry.isMemoryAddress() && listing.getInstructionContaining(entry) == null) {
+            empty = ctx.program().getFunctionManager().getFunctionAt(entry);
             disassembled = DisassembleCommandHandler.disassembleAt(ctx, entry);
+        }
+        if (empty != null) {
+            return repair(empty, name, disassembled, ctx);
         }
         RpcResponse resp = ctx.applyCommand(new CreateFunctionCmd(
             name, entry, null, ctx.sourceType(RpcContext.optStr(req, "source"))));
@@ -66,15 +76,35 @@ public final class CreateFunctionCmdHandler implements RpcProcedure {
                 + " with name '" + existing.getName()
                 + "'; rename via SetFunctionNameCmd instead (or omit --name to keep the existing name).");
         }
-        return new CreateFunctionResponse(disassembled);
+        return new CreateFunctionResponse(disassembled, null);
+    }
+
+    /**
+     * Give an existing function without instructions its body: the entry has
+     * just been disassembled, so follow the flow and set the body. The
+     * function object stays, with its name, signature and comments.
+     */
+    private static RpcResponse repair(Function f, String name, int disassembled, RpcContext ctx)
+            throws Exception {
+        if (name != null && !name.isEmpty() && !name.equals(f.getName())) {
+            return RpcResponse.error("Function already exists at " + f.getEntryPoint()
+                + " with name '" + f.getName()
+                + "'; rename via SetFunctionNameCmd instead (or omit --name to keep the existing name).");
+        }
+        ctx.runWrite("Repair function body",
+            () -> CreateFunctionCmd.fixupFunctionBody(ctx.program(), f, ctx.monitor()));
+        return new CreateFunctionResponse(disassembled, f.getBody().getNumAddresses());
     }
 
     static final class CreateFunctionResponse extends RpcResponse {
         final Integer disassembled;
+        /** Set when an existing function without instructions was given a body: its size in bytes. */
+        final Long repairedBodyBytes;
 
-        CreateFunctionResponse(Integer disassembled) {
+        CreateFunctionResponse(Integer disassembled, Long repairedBodyBytes) {
             this.success = true;
             this.disassembled = disassembled;
+            this.repairedBodyBytes = repairedBodyBytes;
         }
     }
 }

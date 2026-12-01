@@ -125,3 +125,49 @@ class UndefinedCode(E2ETest):
         self.fails("memory", "disassemble", *self.f, "--address", hx(SYM["g_blob"]), mentions="defined data")
         self.fails("memory", "disassemble", *self.f, "--address", "0xdead0000", mentions="not in memory")
         self.fails("memory", "disassemble", *self.f)
+
+
+class EmptyFunction(E2ETest):
+    """A function object whose entry was never disassembled."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True)
+        self.f = ("--file", self.program)
+        self.entry, self.end = SYM["helper"], SYM["twice"]
+        self.at = ("--address", hx(self.entry))
+        # Reproduce the broken state: Ghidra allows the code under a function
+        # to be cleared, which leaves the function with no instructions.
+        self.ok("function", "apply-signature", *self.f, *self.at, "--signature", "int helper(int count)")
+        self.undefine(self.program, self.entry, self.end)
+        empty = self.ok("function", "disassemble", *self.f, "--function", "helper")
+        self.assertEqual(empty.out.strip(), "")
+        self.assertIn("has no instructions", empty.err)
+
+    def test_decompiler_still_shows_code(self):
+        self.assertIn("count", self.ok("function", "decompile", *self.f, "--function", "helper").out)
+
+    def test_analyses_refuse_instead_of_reporting_success(self):
+        for verb in (["analysis", "purge"], ["analysis", "stack"], ["analysis", "decompiler-convention"]):
+            with self.subTest(verb=verb):
+                extra = ["--timeout", "60"] if verb[1].startswith("decompiler") else []
+                self.fails(*verb, *self.f, *self.at, *extra, mentions="no instructions")
+
+    def test_a_range_with_other_functions_warns_about_the_empty_one(self):
+        rng = "%s:%s" % (hx(self.entry), hx(SYM["twice"] + 1))
+        done = self.ok("analysis", "stack", *self.f, "--address-set", rng)
+        self.assertIn("1 of 2 function(s) have no instructions", done.err)
+        self.assertIn("helper", done.err)
+
+    def test_no_function_in_the_range_is_an_error(self):
+        self.fails("analysis", "purge", *self.f, "--address", hx(SYM["g_blob"]), mentions="No function")
+
+    def test_function_create_repairs_and_keeps_the_signature(self):
+        fixed = self.ok("function", "create", *self.f, *self.at)
+        self.assertIn("body rebuilt", fixed.err)
+        asm = self.ok("function", "disassemble", *self.f, "--function", "helper")
+        self.assertIn("RET", asm.out)
+        self.assertNotIn("no instructions", asm.err)
+        self.assertIn("count : int", self.ok("function", "show", *self.f, *self.at).text)
+        # With a body the analyses run, and twice() is seen calling helper again.
+        self.ok("analysis", "stack", *self.f, *self.at)
+        self.assertNotIn("body rebuilt", self.ok("function", "create", *self.f, *self.at).err)

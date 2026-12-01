@@ -31,6 +31,11 @@ pub enum Cmd {
     /// The body is found by following the flow from the entry. If the entry
     /// is still undefined bytes it is disassembled first; defined data there
     /// is an error (clear it with `memory undefine`).
+    ///
+    /// Also repairs: on an existing function that has no instructions (the
+    /// decompiler shows code but `function disassemble` shows none) it
+    /// disassembles the entry and rebuilds the body, keeping name and
+    /// signature.
     Create {
         /// Target file project path
         #[arg(long = "file", value_name = "FILE")]
@@ -440,6 +445,12 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             if let Some(n) = response.get("disassembled").and_then(Json::as_i64) {
                 log::info!("entry was undefined: disassembled {} instruction(s)", n);
             }
+            if let Some(n) = response.get("repairedBodyBytes").and_then(Json::as_i64) {
+                log::info!(
+                    "existing function had no instructions: body rebuilt, now {} byte(s)",
+                    n
+                );
+            }
             log::info!("CreateFunctionCmd: success");
             Ok(())
         }
@@ -652,9 +663,7 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             // Surface the server's post-write verifier (#391). run_simple
             // discards the response, so before this the warning was
             // computed server-side and then thrown away unread.
-            if let Some(w) = response.get("warning").and_then(Json::as_str) {
-                log::warn!("{}", w);
-            }
+            // (client.invoke has already logged the response's `warning`.)
             print_show_function(&response);
             Ok(())
         }

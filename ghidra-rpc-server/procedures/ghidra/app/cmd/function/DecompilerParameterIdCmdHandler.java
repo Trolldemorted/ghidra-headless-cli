@@ -1,5 +1,6 @@
 package procedures.ghidra.app.cmd.function;
 
+import ghidra.program.model.address.AddressSetView;
 import com.google.gson.JsonObject;
 
 import procedures.RpcProcedure;
@@ -16,9 +17,13 @@ import ghidra.program.model.symbol.SourceType;
 public final class DecompilerParameterIdCmdHandler implements RpcProcedure {
     @Override
     public RpcResponse execute(JsonObject req, RpcContext ctx) throws Exception {
+        AddressSetView set = ctx.addressSet(req);
+        if (FunctionCode.targets(ctx.program(), set).isEmpty()) {
+            return RpcResponse.error("No function entry point in the given address(es): nothing to analyse.");
+        }
         return ctx.applyCommand(new DecompilerParameterIdCmd(
             "DecompilerParameterId (RPC)",
-            ctx.addressSet(req),
+            set,
             // This argument is Ghidra's sourceTypeClearLevel: signatures at or
             // below it are RESET and re-derived from the decompiler. Default to
             // ANALYSIS (what Ghidra's own analyzer uses); the generic
