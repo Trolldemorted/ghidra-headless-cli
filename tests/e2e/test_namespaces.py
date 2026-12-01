@@ -109,3 +109,30 @@ class Labels(E2ETest):
         self.assertEqual(self.ok("memory", "get-label", *self.f, "--address", addr).out.strip(), "second")
         self.ok("memory", "delete-label", *self.f, "--query", "second")
         self.fails("memory", "delete-label", *self.f, "--query", "second")
+
+    def test_list_label_shows_generated_names_only_on_request(self):
+        # Data that is referenced but has no label of its own gets a computed
+        # name in the listing: <type name>_<address>. It is not a stored label.
+        at = SYM["g_blob"] + 2  # main() takes &g_blob[2]
+        self.undefine(self.program, SYM["g_blob"], SYM["g_blob"] + 64)
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Vt_1234",
+                "--fields", '[{"name":"a","type":"int"}]')
+        self.ok("memory", "apply-type", *self.f, "--address", hx(at), "--type", "Vt_1234")
+        name = "Vt_1234_%08x" % at
+        self.assertEqual(self.listing(self.program, at, at + 4)[0]["label"], name)
+
+        got = self.ok("memory", "get-label", *self.f, "--address", hx(at))
+        self.assertEqual(got.out.strip(), name)
+        self.assertIn("auto-generated", got.err)
+
+        stored = self.ok("memory", "list-label", *self.f, "--query", "Vt_1234")
+        self.assertEqual(stored.out.strip(), "")
+        self.assertIn("--dynamic", stored.err)
+        everything = self.ok("memory", "list-label", *self.f, "--query", "Vt_1234", "--dynamic")
+        self.assertIn(name, everything.out)
+        self.assertIn("DEFAULT", everything.out)
+
+        # A real label there is stored, listed, and not flagged.
+        self.ok("memory", "create-label", *self.f, "--address", hx(at), "--name", "real_vt")
+        self.assertIn("real_vt", self.ok("memory", "list-label", *self.f, "--query", "real_vt").out)
+        self.assertNotIn("auto-generated", self.ok("memory", "get-label", *self.f, "--address", hx(at)).err)

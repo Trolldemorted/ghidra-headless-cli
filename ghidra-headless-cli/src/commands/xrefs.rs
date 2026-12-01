@@ -190,7 +190,13 @@ mod tests {
             origin("ffffffff80000020", Some("f"), Some("ffffffff80000000")),
             "ffffffff80000020+0x20 <f>"
         );
-        assert_eq!(origin("00401000", Some("f"), Some("00401000")), "00401000 <f>");
-        assert_eq!(origin("00400ff0", Some("f"), Some("00401000")), "00400ff0 <f>");
+        assert_eq!(
+            origin("00401000", Some("f"), Some("00401000")),
+            "00401000 <f>"
+        );
+        assert_eq!(
+            origin("00400ff0", Some("f"), Some("00401000")),
+            "00400ff0 <f>"
+        );
     }
 }

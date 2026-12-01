@@ -215,10 +215,7 @@ impl<'a> Parser<'a> {
     /// Run a container parser one nesting level down, refusing input nested
     /// deeper than `MAX_DEPTH`. The parser is recursive, so without the bound
     /// a response of 100k `[` overflows the stack and aborts the process.
-    fn nested(
-        &mut self,
-        parse: fn(&mut Self) -> Result<Json, String>,
-    ) -> Result<Json, String> {
+    fn nested(&mut self, parse: fn(&mut Self) -> Result<Json, String>) -> Result<Json, String> {
         if self.depth >= MAX_DEPTH {
             return Err(format!("nesting deeper than {} at {}", MAX_DEPTH, self.pos));
         }
@@ -511,7 +508,10 @@ mod tests {
         let line = o.to_string();
         assert!(!line.contains('\n') && !line.contains('\r'));
         let back = Json::parse(&line).unwrap();
-        assert_eq!(back.get("k").and_then(Json::as_str), Some("a\nb\r\u{0}\"\\"));
+        assert_eq!(
+            back.get("k").and_then(Json::as_str),
+            Some("a\nb\r\u{0}\"\\")
+        );
     }
 
     #[test]
@@ -521,7 +521,13 @@ mod tests {
 
     #[test]
     fn integers_round_trip_exactly() {
-        for text in ["9223372036854775807", "-9223372036854775808", "9007199254740993", "0", "-1"] {
+        for text in [
+            "9223372036854775807",
+            "-9223372036854775808",
+            "9007199254740993",
+            "0",
+            "-1",
+        ] {
             let v = Json::parse(text).unwrap();
             assert_eq!(v.as_i64().map(|n| n.to_string()).as_deref(), Some(text));
             assert_eq!(v.to_string(), text);

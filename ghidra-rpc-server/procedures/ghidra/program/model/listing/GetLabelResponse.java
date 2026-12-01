@@ -12,12 +12,14 @@ import procedures.RpcResponse;
 final class GetLabelResponse extends RpcResponse {
     final String address;
     final String primary;             // null if no primary label
+    final Boolean dynamic;            // true if `primary` is auto-generated, else absent
     final List<LabelAtAddress> all;
 
-    GetLabelResponse(String address, String primary, List<LabelAtAddress> all) {
+    GetLabelResponse(String address, String primary, boolean dynamic, List<LabelAtAddress> all) {
         this.success = true;
         this.address = address;
         this.primary = primary;
+        this.dynamic = dynamic ? Boolean.TRUE : null;
         this.all = all;
     }
 }

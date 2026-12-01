@@ -28,9 +28,17 @@ jobs:
       # pinned Ghidra (tools/compile-check.sh, run from the Dockerfile), and
       # build-containers.sh stops on the first failure, so nothing is pushed
       # when the sources do not compile.
-      - name: Test CLI
+      # The toolchain is pinned: rustfmt and clippy change their output and
+      # their lints between releases, and the runner image's own Rust moves.
+      - name: Check and test CLI (rustfmt, clippy, unit tests)
+        env:
+          RUST_TOOLCHAIN: "1.100.0"
         run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
           cd ghidra-headless-cli
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
           cargo test
 
       # End-to-end tests (tests/e2e/README.md), driven through the CLI: a real

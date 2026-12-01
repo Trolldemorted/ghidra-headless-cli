@@ -27,6 +27,15 @@ import procedures.StringQuery;
  *
  * <p>Function entry-point symbols (SymbolType.FUNCTION), namespace labels,
  * parameters, locals, and external symbols are excluded.
+ *
+ * <p><b>Dynamic labels.</b> An address that is referenced but has no stored
+ * label shows an auto-generated one in the listing: {@code DAT_00401000},
+ * {@code LAB_...}, {@code s_Hello_...}, and for defined data
+ * {@code <type name>_<address>} (so a struct named {@code Vt_00676248} at
+ * 0x676248 reads {@code Vt_00676248_00676248}). These are computed, not
+ * stored, and the symbol table's own iterator does not return them, which
+ * made this procedure look as if it lost labels. {@code dynamic:true} adds
+ * them (source {@code DEFAULT}); there can be very many.
  */
 public final class ListLabelsHandler implements RpcProcedure {
 
@@ -51,17 +60,18 @@ public final class ListLabelsHandler implements RpcProcedure {
                 ? s -> s.toLowerCase().contains(needle)
                 : s -> s.contains(needle));
         int limit = RpcContext.reqInt(req, "limit");
+        boolean dynamic = RpcContext.reqBool(req, "dynamic");
 
         SymbolTable st = ctx.program().getSymbolTable();
         List<LabelMatch> results = new ArrayList<>();
         boolean truncated = false;
-        SymbolIterator it = st.getSymbolIterator();
+        SymbolIterator it = dynamic ? st.getAllSymbols(true) : st.getSymbolIterator();
         while (it.hasNext()) {
             ctx.monitor().checkCancelled();
             Symbol s = it.next();
             if (s.getSymbolType() != SymbolType.LABEL) continue;
             if (s.isExternal()) continue;
-            if (s.isDynamic()) continue;
+            if (s.isDynamic() && !dynamic) continue;
             if (!matches.test(s.getName())) continue;
             results.add(new LabelMatch(
                 s.getName(),

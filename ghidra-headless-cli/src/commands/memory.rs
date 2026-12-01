@@ -153,6 +153,13 @@ pub struct ListLabelArgs {
     /// Cap the number of results [default: 0 = unlimited]
     #[arg(long, default_value_t = 0i64)]
     pub limit: i64,
+    /// Also list auto-generated labels [default: false]. An address that is
+    /// referenced but has no label of its own shows a computed name in the
+    /// listing and in `get-label`: DAT_<addr>, LAB_<addr>, s_<text>_<addr>,
+    /// or <type name>_<addr> for defined data. Those are not stored labels
+    /// and are left out unless this is given. There can be very many.
+    #[arg(long)]
+    pub dynamic: bool,
 }
 
 #[derive(Args, Debug)]
@@ -311,6 +318,7 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             .bool("regex", a.regex)
             .bool("ignoreCase", a.ignore_case)
             .int("limit", a.limit)
+            .bool("dynamic", a.dynamic)
             .build(),
         Cmd::LookupLabel(a) => Req::new("LookupLabel")
             .str("file", a.program.clone())
@@ -398,7 +406,7 @@ fn print_response(cmd: &Cmd, response: &Json) {
                 .unwrap_or("?");
             log::info!("deleted={} {} @ {}", d, n, a);
         }
-        Cmd::ListLabel(_) => {
+        Cmd::ListLabel(a) => {
             let count = response.get("count").and_then(Json::as_i64).unwrap_or(0);
             let truncated = response
                 .get("truncated")
@@ -413,6 +421,12 @@ fn print_response(cmd: &Cmd, response: &Json) {
                     ""
                 }
             );
+            if !a.dynamic {
+                log::info!(
+                    "stored labels only; auto-generated names (DAT_<addr>, <type>_<addr>, ...) \
+                     are listed with --dynamic"
+                );
+            }
             print_refs(response.get("refs"));
         }
         Cmd::LookupLabel(_) => {
@@ -433,6 +447,12 @@ fn print_response(cmd: &Cmd, response: &Json) {
             match primary {
                 Some(p) => {
                     println!("{}", p); // data
+                    if response.get("dynamic").and_then(Json::as_bool) == Some(true) {
+                        log::info!(
+                            "auto-generated name, not a stored label: \
+                             `list-label` shows it only with --dynamic"
+                        );
+                    }
                     if total > 1 {
                         log::info!(
                             "primary label at {} ({} label(s) total; secondary on stderr below)",
@@ -487,10 +507,7 @@ fn print_response(cmd: &Cmd, response: &Json) {
             }
         }
         Cmd::ApplyType(_) => {
-            let created = response
-                .get("created")
-                .and_then(Json::as_i64)
-                .unwrap_or(0);
+            let created = response.get("created").and_then(Json::as_i64).unwrap_or(0);
             let bytes = response.get("bytes").and_then(Json::as_i64).unwrap_or(0);
             log::info!(
                 "applied {} ({} entries, {} bytes)",
@@ -547,10 +564,7 @@ fn print_response(cmd: &Cmd, response: &Json) {
         }
         Cmd::Undefine(_) => {
             let ranges = response.get("ranges").and_then(Json::as_i64).unwrap_or(0);
-            let cleared = response
-                .get("cleared")
-                .and_then(Json::as_i64)
-                .unwrap_or(0);
+            let cleared = response.get("cleared").and_then(Json::as_i64).unwrap_or(0);
             log::info!(
                 "cleared {} code unit(s) across {} range(s)",
                 cleared,

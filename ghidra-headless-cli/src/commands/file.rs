@@ -282,10 +282,7 @@ fn print_metadata(response: &Json) {
         .get("contentType")
         .and_then(Json::as_str)
         .unwrap_or("");
-    let version = response
-        .get("version")
-        .and_then(Json::as_i64)
-        .unwrap_or(0);
+    let version = response.get("version").and_then(Json::as_i64).unwrap_or(0);
     println!("{}\t{}\t{}\t{}", name, path, content_type, version);
     // Detail lines on stdout, in a stable order, so the rest of the output is
     // grep-friendly and predictable.

@@ -1621,12 +1621,8 @@ fn print_confirm(response: &Json, name: &str, kind: &str, path: &str, size: i64)
 
     // Per-kind confirmation. Exactly one of fieldCount/entryCount/base
     // is set in ConfirmResponse; gson omits the others.
-    let field_count = response
-        .get("fieldCount")
-        .and_then(Json::as_i64);
-    let entry_count = response
-        .get("entryCount")
-        .and_then(Json::as_i64);
+    let field_count = response.get("fieldCount").and_then(Json::as_i64);
+    let entry_count = response.get("entryCount").and_then(Json::as_i64);
     let base = response.get("base").and_then(Json::as_str);
 
     // size printed in hex for parity with Ghidra's Type Manager
@@ -1803,7 +1799,10 @@ mod tests {
         assert_eq!(row("/A", "A").category_path(), "/");
         assert_eq!(row("/Cat/Sub/A", "A").category_path(), "/Cat/Sub");
         // A '/' inside the type NAME is not a category separator.
-        assert_eq!(row("/functions//functions/X", "/functions/X").category_path(), "/functions");
+        assert_eq!(
+            row("/functions//functions/X", "/functions/X").category_path(),
+            "/functions"
+        );
         assert_eq!(row("//X", "/X").category_path(), "/");
         assert_eq!(row("/a/b/c", "b/c").category_path(), "/a");
     }

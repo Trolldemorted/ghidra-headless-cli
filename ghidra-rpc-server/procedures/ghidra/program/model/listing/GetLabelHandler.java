@@ -20,6 +20,11 @@ import procedures.RpcResponse;
  * Procedure GetLabel: report the primary label name at a given address, plus
  * the full set of labels (primary + secondary) at that address.
  *
+ * <p>{@code dynamic:true} marks a primary name that Ghidra generates from
+ * references ({@code DAT_...}, {@code <type>_<address>}): it is not a stored
+ * label, is not in {@code all}, and {@code ListLabels} only returns it with
+ * {@code dynamic:true}.
+ *
  * <p>Read-only.
  */
 public final class GetLabelHandler implements RpcProcedure {
@@ -38,6 +43,7 @@ public final class GetLabelHandler implements RpcProcedure {
         return new GetLabelResponse(
             addr.toString(),
             primary == null ? null : primary.getName(),
+            primary != null && primary.isDynamic(),
             all
         );
     }
