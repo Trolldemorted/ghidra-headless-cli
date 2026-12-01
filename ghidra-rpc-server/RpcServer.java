@@ -842,6 +842,7 @@ public class RpcServer extends GhidraScript {
         // "Clear Code Bytes" action; useful for undoing an apply-type, fixing
         // accidental overlaps, or stripping disassembled instructions.
         register("ClearCodeUnits", new procedures.ghidra.program.model.listing.ClearCodeUnitsHandler());
+        register("DisassembleCommand", new procedures.ghidra.app.cmd.disassemble.DisassembleCommandHandler());
         // Strings: substring/regex search over the program's defined-string set
         // (--query optional; empty = list all), point lookup at one address,
         // mutating DefineString for materializing a string at an address, and

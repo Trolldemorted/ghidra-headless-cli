@@ -9,10 +9,24 @@ import procedures.RpcResponse;
 import ghidra.app.cmd.function.CreateFunctionCmd;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Function;
+import ghidra.program.model.listing.Listing;
+
+import procedures.ghidra.app.cmd.disassemble.DisassembleCommandHandler;
 
 /**
  * Procedure CreateFunctionCmd: create a function at {@code address}. Optional
- * {@code name} (default FUN_/thunk naming); body is computed by disassembly.
+ * {@code name} (default FUN_/thunk naming); the body is found by following
+ * flow over the instructions.
+ *
+ * <p><b>Undefined entry.</b> {@link CreateFunctionCmd} does not disassemble:
+ * on undefined bytes it follows no flow and creates a one-byte function with
+ * no instructions and an unknown purge, and still reports success. (The GUI
+ * never gets there: its Create Function action is only enabled on an
+ * instruction.) So when the entry holds no instruction and no function, this
+ * handler disassembles from it first, as {@code DisassembleCommand} does, and
+ * fails if no instruction results. Defined data at the entry is an error, not
+ * something to clear silently. {@code disassembled} in the response is the
+ * number of instructions that step created (absent when it was not needed).
  *
  * <p><b>No-op guard.</b> {@link CreateFunctionCmd#applyTo} returns {@code true}
  * for an address that is already inside an existing function — even when the
@@ -32,20 +46,35 @@ public final class CreateFunctionCmdHandler implements RpcProcedure {
     public RpcResponse execute(JsonObject req, RpcContext ctx) throws Exception {
         Address entry = ctx.requireAddress(RpcContext.reqStr(req, "address"));
         String name = RpcContext.optStr(req, "name"); // null -> default name
+        Listing listing = ctx.program().getListing();
+        Integer disassembled = null;
+        if (entry.isMemoryAddress() && listing.getInstructionContaining(entry) == null
+                && ctx.program().getFunctionManager().getFunctionAt(entry) == null) {
+            disassembled = DisassembleCommandHandler.disassembleAt(ctx, entry);
+        }
         RpcResponse resp = ctx.applyCommand(new CreateFunctionCmd(
             name, entry, null, ctx.sourceType(RpcContext.optStr(req, "source"))));
-        if (!resp.success || name == null || name.isEmpty()) {
+        if (!resp.success) {
             return resp;
         }
         // Command claimed success. Verify the function actually carries the
         // requested name — CreateFunctionCmd.applyTo reports success even
         // when the address already had a function with a different name.
         Function existing = ctx.program().getFunctionManager().getFunctionAt(entry);
-        if (existing != null && !name.equals(existing.getName())) {
+        if (name != null && !name.isEmpty() && existing != null && !name.equals(existing.getName())) {
             return RpcResponse.error("Function already exists at " + entry
                 + " with name '" + existing.getName()
                 + "'; rename via SetFunctionNameCmd instead (or omit --name to keep the existing name).");
         }
-        return resp;
+        return new CreateFunctionResponse(disassembled);
+    }
+
+    static final class CreateFunctionResponse extends RpcResponse {
+        final Integer disassembled;
+
+        CreateFunctionResponse(Integer disassembled) {
+            this.success = true;
+            this.disassembled = disassembled;
+        }
     }
 }

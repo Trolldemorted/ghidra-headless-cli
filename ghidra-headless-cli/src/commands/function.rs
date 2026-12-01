@@ -27,6 +27,10 @@ impl UpdateType {
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
     /// Create a function at an address
+    ///
+    /// The body is found by following the flow from the entry. If the entry
+    /// is still undefined bytes it is disassembled first; defined data there
+    /// is an error (clear it with `memory undefine`).
     Create {
         /// Target file project path
         #[arg(long = "file", value_name = "FILE")]
@@ -424,14 +428,21 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             address,
             name,
             source,
-        } => client.run_simple(
-            Req::new("CreateFunctionCmd")
-                .str("file", program)
-                .str("address", address)
-                .opt_str("name", name)
-                .opt_str("source", Source::opt(source))
-                .build(),
-        ),
+        } => {
+            let response = client.invoke(
+                Req::new("CreateFunctionCmd")
+                    .str("file", program)
+                    .str("address", address)
+                    .opt_str("name", name)
+                    .opt_str("source", Source::opt(source))
+                    .build(),
+            )?;
+            if let Some(n) = response.get("disassembled").and_then(Json::as_i64) {
+                log::info!("entry was undefined: disassembled {} instruction(s)", n);
+            }
+            log::info!("CreateFunctionCmd: success");
+            Ok(())
+        }
         Cmd::CreateMultiple {
             program,
             address,

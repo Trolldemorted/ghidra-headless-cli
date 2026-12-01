@@ -1,7 +1,8 @@
 //! `memory` subcommand: static-memory labels (create / rename / delete /
 //! set-primary / list / lookup / get), raw byte reads, applying a data
 //! type at an address, and undefine (clearing the listing at an
-//! address). Wires to 10 separate RPC procedures — one per verb.
+//! address) and disassemble (turning undefined bytes into instructions).
+//! Wires to 11 separate RPC procedures — one per verb.
 
 use clap::{Args, Subcommand};
 
@@ -58,6 +59,19 @@ pub enum Cmd {
     /// apply, fixing accidental overlaps, or stripping disassembled
     /// instructions.
     Undefine(UndefineArgs),
+    /// Disassemble undefined bytes into instructions (the GUI's "D").
+    /// Inverse of `undefine` for code.
+    ///
+    /// `--address` starts at one address and follows the flow from there.
+    /// `--address-set` starts at every still-undefined address of the ranges,
+    /// in order, so a range is decoded even where nothing jumps into it.
+    /// Bytes that already are instructions or defined data are left alone.
+    ///
+    /// This only decodes. It does not run analysis and creates no functions:
+    /// follow up with `function create`. (`function create` disassembles by
+    /// itself when its entry is undefined, so this verb is for ranges and for
+    /// code that should not become a function.)
+    Disassemble(DisassembleArgs),
 }
 
 #[derive(Args, Debug)]
@@ -246,6 +260,25 @@ pub struct UndefineArgs {
     pub clear_context: bool,
 }
 
+/// Args for `memory disassemble`.
+#[derive(Args, Debug)]
+pub struct DisassembleArgs {
+    /// Target file project path
+    #[arg(long = "file", value_name = "FILE")]
+    pub program: String,
+    /// Address to start at (hex). Fails unless an instruction results there.
+    #[arg(long, conflicts_with = "address_set")]
+    pub address: Option<String>,
+    /// Address range as START[:END] (repeatable); END is EXCLUSIVE.
+    /// Cannot be combined with --address.
+    #[arg(long = "address-set", value_name = "START[:END]")]
+    pub address_set: Vec<String>,
+    /// Do not follow flow out of the given ranges [default: false]. With
+    /// --address this decodes exactly one instruction.
+    #[arg(long)]
+    pub restricted: bool,
+}
+
 pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
     let req = match &cmd {
         Cmd::CreateLabel(a) => Req::new("CreateLabel")
@@ -316,6 +349,17 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             let req = Req::new("ClearCodeUnits")
                 .str("file", a.program.clone())
                 .bool("clearContext", a.clear_context);
+            match common::address_set(&a.address_set).map_err(common::log_arg_err)? {
+                Some(set) => req.opt_json("addressSet", Some(set)).build(),
+                None => req.opt_str("address", a.address.clone()).build(),
+            }
+        }
+        Cmd::Disassemble(a) => {
+            common::require_address_or_set(&a.address, &a.address_set)
+                .map_err(common::log_arg_err)?;
+            let req = Req::new("DisassembleCommand")
+                .str("file", a.program.clone())
+                .bool("restricted", a.restricted);
             match common::address_set(&a.address_set).map_err(common::log_arg_err)? {
                 Some(set) => req.opt_json("addressSet", Some(set)).build(),
                 None => req.opt_str("address", a.address.clone()).build(),
@@ -475,6 +519,30 @@ fn print_response(cmd: &Cmd, response: &Json) {
                     };
                     log::info!("  {}", s);
                 }
+            }
+        }
+        Cmd::Disassemble(_) => {
+            let int = |k| response.get(k).and_then(Json::as_i64).unwrap_or(0);
+            let listed = response.get("ranges").and_then(Json::as_array);
+            for r in listed.into_iter().flatten() {
+                let at = |k| r.get(k).and_then(Json::as_str).unwrap_or("?");
+                println!("{}:{}", at("start"), at("end"));
+            }
+            let shown = listed.map_or(0, |l| l.len()) as i64;
+            if int("rangeCount") > shown {
+                log::warn!("{} more range(s) not listed", int("rangeCount") - shown);
+            }
+            log::info!(
+                "disassembled {} instruction(s), {} byte(s) in {} range(s)",
+                int("instructions"),
+                int("bytes"),
+                int("rangeCount")
+            );
+            if int("instructions") > 0 {
+                log::info!(
+                    "decoded only: no function was created and no analysis ran. \
+                     Next: `function create --address <entry>`, then the `analysis` passes"
+                );
             }
         }
         Cmd::Undefine(_) => {

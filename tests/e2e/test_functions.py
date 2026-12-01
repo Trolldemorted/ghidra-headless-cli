@@ -71,3 +71,57 @@ class Functions(E2ETest):
         code = self.ok("function", "decompile", *self.f, "--function", "helper").out
         self.assertIn("count", code)
         self.assertNotIn("param_1", code)
+
+
+class UndefinedCode(E2ETest):
+    """Code that nothing has disassembled yet: `function create` and `memory disassemble`."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True)
+        self.f = ("--file", self.program)
+        self.entry, self.end = SYM["helper"], SYM["twice"]
+        # Put helper() back to raw bytes, as if analysis had never reached it.
+        self.ok("function", "delete", *self.f, "--address", hx(self.entry))
+        self.undefine(self.program, self.entry, self.end)
+        self.assertEqual({r["kind"] for r in self.listing(self.program, self.entry, self.end)}, {"undefined"})
+
+    def instructions(self):
+        return [r for r in self.listing(self.program, self.entry, self.end) if r["kind"] == "instruction"]
+
+    def test_function_create_disassembles_an_undefined_entry(self):
+        # Ghidra's command alone makes a one-byte function with no instructions.
+        made = self.ok("function", "create", *self.f, "--address", hx(self.entry), "--name", "helper2")
+        self.assertRegex(made.err, r"disassembled [1-9]\d* instruction")
+        asm = self.ok("function", "disassemble", *self.f, "--function", "helper2").out
+        self.assertIn("RET", asm)
+        self.assertGreater(len(asm.splitlines()), 3)
+
+    def test_function_create_on_data_fails_and_leaves_no_function(self):
+        blob = hx(SYM["g_blob"])
+        self.fails("function", "create", *self.f, "--address", blob, mentions="defined data")
+        self.fails("function", "show", *self.f, "--address", blob)
+
+    def test_function_create_on_code_does_not_report_disassembly(self):
+        self.ok("memory", "disassemble", *self.f, "--address", hx(self.entry))
+        made = self.ok("function", "create", *self.f, "--address", hx(self.entry))
+        self.assertNotIn("disassembled", made.err)
+
+    def test_disassemble_range_decodes_without_creating_a_function(self):
+        rng = "%s:%s" % (hx(self.entry), hx(self.end))
+        done = self.ok("memory", "disassemble", *self.f, "--address-set", rng)
+        self.assertRegex(done.err, r"disassembled [1-9]\d* instruction")
+        self.assertTrue(done.out.strip())
+        self.assertGreater(len(self.instructions()), 3)
+        self.fails("function", "show", *self.f, "--address", hx(self.entry))
+        # Nothing is left to do the second time, and that is not an error.
+        self.assertIn("disassembled 0 instruction", self.ok("memory", "disassemble", *self.f,
+                                                            "--address-set", rng).err)
+
+    def test_restricted_single_address_is_one_instruction(self):
+        self.ok("memory", "disassemble", *self.f, "--address", hx(self.entry), "--restricted")
+        self.assertEqual(len(self.instructions()), 1)
+
+    def test_disassemble_refuses_data_and_unmapped_addresses(self):
+        self.fails("memory", "disassemble", *self.f, "--address", hx(SYM["g_blob"]), mentions="defined data")
+        self.fails("memory", "disassemble", *self.f, "--address", "0xdead0000", mentions="not in memory")
+        self.fails("memory", "disassemble", *self.f)
