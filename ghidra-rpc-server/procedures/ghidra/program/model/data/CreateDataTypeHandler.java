@@ -90,6 +90,7 @@ public final class CreateDataTypeHandler implements RpcProcedure {
         String kind = RpcContext.reqStr(req, "kind").toLowerCase();
         String name = RpcContext.reqStr(req, "name");
         if (name.isEmpty()) return RpcResponse.error("Missing 'name'.");
+        DataTypeOps.requireSlashFreeName(name);
         final CategoryPath cp = DataTypeOps.normalizePath(RpcContext.optStr(req, "category"));
         Category category = dtm.getCategory(cp);
         if (category == null) return RpcResponse.error("No data-type category for '" + cp + "'.");

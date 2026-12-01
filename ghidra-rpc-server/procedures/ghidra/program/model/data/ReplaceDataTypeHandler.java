@@ -80,16 +80,31 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
                 return RpcResponse.error("'path' must be absolute (start with '/'): '"
                     + path + "'.");
             }
-            String cat = trimmed.substring(0, slash);
-            name = trimmed.substring(slash + 1);
-            if (name.isEmpty()) {
-                return RpcResponse.error("'path' must end with a type name: '" + path + "'.");
+            // An existing type whose NAME contains '/' (see
+            // DataTypeOps.findByExactPath) is replaced where it is.
+            DataType existing = DataTypeOps.findByExactPath(dtm, trimmed);
+            if (existing != null) {
+                cp = existing.getCategoryPath();
+                name = existing.getName();
+            } else {
+                String cat = trimmed.substring(0, slash);
+                name = trimmed.substring(slash + 1);
+                if (name.isEmpty()) {
+                    return RpcResponse.error("'path' must end with a type name: '" + path + "'.");
+                }
+                try {
+                    cp = cat.isEmpty() ? CategoryPath.ROOT : new CategoryPath(cat);
+                } catch (IllegalArgumentException e) {
+                    return RpcResponse.error("Invalid 'path' '" + path + "': " + e.getMessage());
+                }
             }
-            cp = cat.isEmpty() ? CategoryPath.ROOT : new CategoryPath(cat);
         } else {
             name = RpcContext.reqStr(req, "name");
             if (name.isEmpty()) return RpcResponse.error("Missing 'name' (or 'path').");
             cp = DataTypeOps.normalizePath(RpcContext.optStr(req, "category"));
+            if (dtm.getDataType(cp, name) == null) {
+                DataTypeOps.requireSlashFreeName(name); // only an existing one may keep it
+            }
         }
 
         // Built-ins are off limits, exactly as for edit/delete/set-field.

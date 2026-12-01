@@ -481,8 +481,93 @@ class ConnectionLoss(SharedCase):
         code = self.srv.wait_exit(timeout=60)
         log = self.srv.log_since(mark)
         self.assertEqual(code, 128 + signal.SIGTERM, log[-3000:])
-        self.assertIn("Stopped.", log)
+        # Not asserted: the "Stopped." line. Ghidra's logging has its own
+        # shutdown hook, which runs concurrently with the server's and often
+        # closes the log before that line is written.
         self.assertNotIn("connection lost", log.lower())
+
+
+class SlashInTypeName(SharedCase):
+    """Ghidra accepts '/' in a data-type NAME. A script that stores a full
+    path as the name leaves types like category /functions + name
+    "/functions/Tick_t", whose path has a doubled separator. They must stay
+    addressable by the path `datatype list` prints, so they can be repaired.
+    They are created here by the second client, straight through the Ghidra
+    API, because the RPC server refuses to create such names."""
+
+    def program_with_slash_names(self):
+        program = self.srv.fresh_program()
+        self.repo.terminate(program, user=RPC_USER)
+        self.repo.add_structs(program, [
+            {"category": "/functions", "name": "/functions/Tick_t"},
+            {"category": "/", "name": "/Delete_t"},
+            {"category": "/", "name": "Vft", "pointerTo": "/Delete_t"},
+            {"category": "/", "name": "Delete_t"},      # decoy: the clean name also exists
+            {"category": "/", "name": "/Gone_t"},
+        ])
+        return program
+
+    def show(self, program, path):
+        return self.cli("datatype", "show", "--file", program, "--path", path)
+
+    def test_listed_paths_resolve(self):
+        program = self.program_with_slash_names()
+        listed = self.ok("datatype", "list", "--file", program, "--json").out
+        for path in ("/functions//functions/Tick_t", "//Delete_t", "//Gone_t"):
+            self.assertIn('"%s"' % path, listed)
+            r = self.show(program, path)
+            self.assertTrue(r.ok, r)
+        # The tree view files each type under its real category.
+        tree = self.ok("datatype", "list", "--file", program).out
+        self.assertRegex(tree, r"(?m)^functions/\n    └── /functions/Tick_t ")
+        self.assertRegex(tree, r"(?m)^/Delete_t ")
+        r = self.show(program, "//Delete_t *32")    # the 4-byte pointer Vft's field uses
+        self.assertTrue(r.ok, r)
+        # Nothing is at these paths; the old message was Ghidra's
+        # "Paths must have non-empty elements".
+        for path in ("//Nope_t", "/functions//functions/Nope_t", "/functions//Tick_t"):
+            r = self.show(program, path)
+            self.assertFalse(r.ok, r)
+            self.assertIn("no data type at path", r.text.lower())
+
+    def test_rename_repairs_the_name_and_keeps_references(self):
+        program = self.program_with_slash_names()
+        self.ok("datatype", "edit", "--file", program, "--path", "//Delete_t",
+                "--rename", "Delete_fixed_t")
+        self.ok("datatype", "edit", "--file", program, "--path", "/functions//functions/Tick_t",
+                "--rename", "Tick_t")
+        self.assertTrue(self.show(program, "/Delete_fixed_t").ok)
+        self.assertTrue(self.show(program, "/functions/Tick_t").ok)
+        self.assertFalse(self.show(program, "//Delete_t").ok)
+        self.assertFalse(self.show(program, "/functions//functions/Tick_t").ok)
+        # The struct that pointed at the broken type now points at the fixed one...
+        self.assertIn("Delete_fixed_t", self.show(program, "/Vft").out)
+        # ...and the unrelated type with the clean name was not touched.
+        self.assertTrue(self.show(program, "/Delete_t").ok)
+        # The repair reached the repository.
+        types = self.repo.read(program, data_types=["/Delete_fixed_t", "/functions/Tick_t",
+                                                    "/Vft"])["dataTypes"]
+        self.assertEqual(types, {"/Delete_fixed_t": True, "/functions/Tick_t": True, "/Vft": True})
+
+    def test_delete_takes_the_slash_named_type_not_its_clean_namesake(self):
+        program = self.program_with_slash_names()
+        self.ok("datatype", "edit", "--file", program, "--path", "/Delete_t",
+                "--rename", "Gone_t")                    # now /Gone_t and //Gone_t both exist
+        self.ok("datatype", "delete", "--file", program, "--path", "//Gone_t")
+        self.assertFalse(self.show(program, "//Gone_t").ok)
+        self.assertTrue(self.show(program, "/Gone_t").ok)
+
+    def test_new_names_with_a_slash_are_refused(self):
+        program = self.program_with_slash_names()
+        before = self.nversions(program)
+        self.fails("datatype", "edit", "--file", program, "--path", "/Vft",
+                   "--rename", "functions/Vft", mentions="contains '/'")
+        reply = self.rpc({"procedure": "CreateDataType", "file": program, "kind": "struct",
+                          "name": "/functions/New_t", "category": "/functions"})
+        self.assertFalse(reply["success"], reply)
+        self.assertIn("contains '/'", reply["error"])
+        self.assertTrue(self.show(program, "/Vft").ok)
+        self.assertEqual(self.nversions(program), before)
 
 
 class LoginPassword(SharedCase):

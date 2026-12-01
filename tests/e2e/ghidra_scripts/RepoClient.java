@@ -32,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -58,6 +59,13 @@ import ghidra.framework.remote.User;
 import ghidra.framework.store.ItemCheckoutStatus;
 import ghidra.framework.store.Version;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.data.CategoryPath;
+import ghidra.program.model.data.DataType;
+import ghidra.program.model.data.DataTypeConflictHandler;
+import ghidra.program.model.data.DataTypeManager;
+import ghidra.program.model.data.IntegerDataType;
+import ghidra.program.model.data.PointerDataType;
+import ghidra.program.model.data.StructureDataType;
 import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.symbol.SourceType;
@@ -141,6 +149,8 @@ public class RepoClient extends GhidraScript {
                 return read(req);
             case "editLabel":
                 return editLabel(req);
+            case "addStructs":
+                return addStructs(req);
             default:
                 throw new IllegalArgumentException("unknown op " + op);
         }
@@ -360,8 +370,12 @@ public class RepoClient extends GhidraScript {
         return o;
     }
 
-    /** Check out as this client's user, add a label, check in (not kept checked out). */
-    private JsonObject editLabel(JsonObject req) throws Exception {
+    private interface ProgramEdit {
+        void run(Program p) throws Exception;
+    }
+
+    /** Check out as this client's user, apply {@code edit}, check in (not kept checked out). */
+    private JsonObject editProgram(JsonObject req, ProgramEdit edit) throws Exception {
         JsonObject o = new JsonObject();
         String comment = req.has("comment") ? str(req, "comment") : "RepoClient edit";
         withFile(str(req, "repo"), str(req, "path"), false, df -> {
@@ -371,11 +385,10 @@ public class RepoClient extends GhidraScript {
             }
             Program p = (Program) df.getDomainObject(this, true, false, monitor);
             try {
-                int tx = p.startTransaction("RepoClient label");
+                int tx = p.startTransaction("RepoClient edit");
                 boolean ok = false;
                 try {
-                    Address a = p.getAddressFactory().getAddress(str(req, "address"));
-                    p.getSymbolTable().createLabel(a, str(req, "label"), SourceType.USER_DEFINED);
+                    edit.run(p);
                     ok = true;
                 } finally {
                     p.endTransaction(tx, ok);
@@ -388,6 +401,37 @@ public class RepoClient extends GhidraScript {
             o.addProperty("version", df.getLatestVersion());
         });
         return o;
+    }
+
+    private JsonObject editLabel(JsonObject req) throws Exception {
+        return editProgram(req, p -> {
+            Address a = p.getAddressFactory().getAddress(str(req, "address"));
+            p.getSymbolTable().createLabel(a, str(req, "label"), SourceType.USER_DEFINED);
+        });
+    }
+
+    /**
+     * Add 4-byte structs straight through the Ghidra API, with any name Ghidra
+     * accepts (the RPC server refuses a '/' in a new type name). Each entry of
+     * "structs" is {category, name, pointerTo?}: with pointerTo, the struct's
+     * one field is a pointer to that earlier entry's type, else an int.
+     */
+    private JsonObject addStructs(JsonObject req) throws Exception {
+        return editProgram(req, p -> {
+            DataTypeManager dtm = p.getDataTypeManager();
+            Map<String, DataType> made = new HashMap<>();
+            for (JsonElement e : req.getAsJsonArray("structs")) {
+                JsonObject t = e.getAsJsonObject();
+                StructureDataType s = new StructureDataType(
+                    new CategoryPath(str(t, "category")), str(t, "name"), 0, dtm);
+                DataType field = t.has("pointerTo")
+                    ? new PointerDataType(made.get(str(t, "pointerTo")), 4, dtm)
+                    : IntegerDataType.dataType;
+                s.add(field, 4, "f", null);
+                made.put(str(t, "name"),
+                    dtm.addDataType(s, DataTypeConflictHandler.DEFAULT_HANDLER));
+            }
+        });
     }
 
     // ---- helpers -----------------------------------------------------------------

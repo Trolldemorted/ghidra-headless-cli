@@ -357,6 +357,10 @@ class RepoClient:
         return self.call("editLabel", repo=REPOSITORY, path=path, address=address,
                          label=label, comment=comment)["version"]
 
+    def add_structs(self, path, structs):
+        """Add structs through the plain Ghidra API (names may contain '/')."""
+        return self.call("addStructs", repo=REPOSITORY, path=path, structs=structs)["version"]
+
     def set_access(self, users):
         return self.call("setAccess", repo=REPOSITORY, users=users)["users"]
 

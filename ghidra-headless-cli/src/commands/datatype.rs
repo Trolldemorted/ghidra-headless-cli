@@ -1212,19 +1212,22 @@ impl TypeRow {
         }
     }
 
-    /// Category path component: everything in `path` before the last `/`.
+    /// Category path component: `path` without its trailing `/<name>`.
     /// `/ClaudeHeadlessStruct` -> "/" (root category); `/Demangler/L_String`
-    /// -> "/Demangler". Trailing slashes normalized away.
+    /// -> "/Demangler". The name is cut off as a whole, not at the last `/`:
+    /// Ghidra allows `/` inside a type name (`/functions//functions/X` is
+    /// category `/functions` + name `/functions/X`).
     fn category_path(&self) -> String {
-        match self.path.rsplit_once('/') {
-            Some((cat, _)) => {
-                if cat.is_empty() {
-                    "/".to_string()
-                } else {
-                    cat.to_string()
-                }
-            }
-            None => "/".to_string(),
+        let cat = self
+            .path
+            .strip_suffix(self.name.as_str())
+            .and_then(|p| p.strip_suffix('/'))
+            .or_else(|| self.path.rsplit_once('/').map(|(cat, _)| cat))
+            .unwrap_or("");
+        if cat.is_empty() {
+            "/".to_string()
+        } else {
+            cat.to_string()
         }
     }
 }
@@ -1778,4 +1781,30 @@ fn print_field_renamed(response: &Json) -> Result<(), ()> {
         println!("comment: {}", c);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(path: &str, name: &str) -> TypeRow {
+        TypeRow {
+            name: name.to_string(),
+            kind: "struct".to_string(),
+            size: 4,
+            path: path.to_string(),
+            source: "PROGRAM".to_string(),
+            source_archive: None,
+        }
+    }
+
+    #[test]
+    fn category_is_the_path_without_the_name() {
+        assert_eq!(row("/A", "A").category_path(), "/");
+        assert_eq!(row("/Cat/Sub/A", "A").category_path(), "/Cat/Sub");
+        // A '/' inside the type NAME is not a category separator.
+        assert_eq!(row("/functions//functions/X", "/functions/X").category_path(), "/functions");
+        assert_eq!(row("//X", "/X").category_path(), "/");
+        assert_eq!(row("/a/b/c", "b/c").category_path(), "/a");
+    }
 }

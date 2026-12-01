@@ -98,11 +98,7 @@ public final class DataTypeOps {
         if (name.isEmpty()) {
             throw new IllegalArgumentException("Invalid data-type path '" + p + "'.");
         }
-        // category prefix is everything before the last '/'; the empty string
-        // here means root ("/"), which CategoryPath("/") already represents.
-        String catPrefix = slash == 0 ? "/" : p.substring(0, slash);
-        CategoryPath cp = new CategoryPath(catPrefix);
-        DataType dt = dtm.getDataType(cp, name);
+        DataType dt = findByExactPath(dtm, p);
         if (dt != null) {
             return dt;
         }
@@ -127,7 +123,7 @@ public final class DataTypeOps {
                 int restSlash = arcRest.lastIndexOf('/');
                 String restCat = restSlash <= 0 ? "/" : arcRest.substring(0, restSlash);
                 String restName = arcRest.substring(restSlash + 1);
-                DataType rest = dtm.getDataType(new CategoryPath(restCat), restName);
+                DataType rest = findByExactPath(dtm, arcRest);
                 if (rest != null) return rest;
                 // No local match. If the archive is upstream, also search it.
                 SourceArchive arc = findSourceArchiveByName(dtm, arcName);
@@ -177,6 +173,52 @@ public final class DataTypeOps {
                 + "leaf name across all categories and archives.");
         }
         return stubMatch;
+    }
+
+    /**
+     * The type in {@code dtm} whose path string ({@link #pathOf}) is exactly
+     * {@code p}, or null.
+     *
+     * <p>Ghidra allows '/' in a type NAME, so a path does not say where the
+     * category ends: {@code /a/b/c} is normally category {@code /a/b} + name
+     * {@code c}, but may be category {@code /a} + name {@code b/c}, and a name
+     * that starts with a slash gives a doubled separator
+     * ({@code /functions//functions/X} is category {@code /functions} + name
+     * {@code /functions/X}). Every split point is tried, the ordinary one
+     * (last slash) first, so it wins when two readings both exist. A candidate
+     * only counts if its own path is {@code p}: without that check
+     * {@code //X} would also match the unrelated root type {@code X}.
+     */
+    static DataType findByExactPath(DataTypeManager dtm, String p) {
+        for (int slash = p.lastIndexOf('/'); slash >= 0; slash = p.lastIndexOf('/', slash - 1)) {
+            String name = p.substring(slash + 1);
+            if (name.isEmpty()) {
+                continue;
+            }
+            CategoryPath cp;
+            try {
+                cp = slash == 0 ? CategoryPath.ROOT : new CategoryPath(p.substring(0, slash));
+            } catch (IllegalArgumentException e) {
+                continue; // not a category path (empty element): the split is inside the name
+            }
+            DataType dt = dtm.getDataType(cp, name);
+            if (dt != null && p.equals(pathOf(dt))) {
+                return dt;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Reject a new type name containing '/'. Ghidra accepts it, but every
+     * procedure here addresses types by slash path, where such a name is
+     * indistinguishable from a category path.
+     */
+    static void requireSlashFreeName(String name) {
+        if (name != null && name.indexOf('/') >= 0) {
+            throw new IllegalArgumentException("Type name '" + name + "' contains '/'. A name is "
+                + "the leaf only; put the type in a category with the category/move option.");
+        }
     }
 
     /**

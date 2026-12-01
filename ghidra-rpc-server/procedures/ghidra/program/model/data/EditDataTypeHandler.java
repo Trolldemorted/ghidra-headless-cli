@@ -214,6 +214,7 @@ public final class EditDataTypeHandler implements RpcProcedure {
         if (req.has("rename") && !req.get("rename").isJsonNull()) {
             String newName = req.get("rename").getAsString();
             if (newName.isEmpty()) throw new IllegalArgumentException("'rename' must be non-empty.");
+            DataTypeOps.requireSlashFreeName(newName);
             dt.setName(newName);
         }
         if (req.has("move") && !req.get("move").isJsonNull()) {
