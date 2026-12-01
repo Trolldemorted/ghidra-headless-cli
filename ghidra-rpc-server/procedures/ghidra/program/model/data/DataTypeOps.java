@@ -283,8 +283,24 @@ public final class DataTypeOps {
         if (category != null && !category.trim().isEmpty()) {
             cp = normalizePath(category);
         }
-        DataType dt = cp == null ? findInProgramByName(dtm, nm) : dtm.getDataType(cp, nm);
-        if (dt != null) return dt;
+        if (cp != null) {
+            DataType inCategory = dtm.getDataType(cp, nm);
+            if (inCategory != null) {
+                return inCategory;
+            }
+        } else {
+            // Several categories may hold a type of this name. Picking one
+            // silently made a renamed type look as if it still existed.
+            List<DataType> named = programTypesNamed(dtm, nm);
+            if (named.size() > 1) {
+                throw new IllegalArgumentException("ambiguous \"" + nm + "\": " + named.size()
+                    + " types have this name: " + joinPaths(named)
+                    + ". Pass the full path (--path) or narrow with --category.");
+            }
+            if (named.size() == 1) {
+                return named.get(0);
+            }
+        }
         // No program-DTM match — fall back to merged view.
         DataType stubMatch = null;
         int stubMatches = 0;
@@ -317,15 +333,27 @@ public final class DataTypeOps {
         return stubMatch;
     }
 
-    /** Walk the program DTM for a type whose name matches {@code name} exactly. */
-    private static DataType findInProgramByName(DataTypeManager dtm, String name) {
+    /** Every type in the program DTM whose name is exactly {@code name}, sorted by path. */
+    static List<DataType> programTypesNamed(DataTypeManager dtm, String name) {
+        List<DataType> out = new ArrayList<>();
         java.util.Iterator<DataType> it = dtm.getAllDataTypes();
         while (it.hasNext()) {
             DataType t = it.next();
-            if (t == null) continue;
-            if (name.equals(t.getName())) return t;
+            if (t != null && name.equals(t.getName())) {
+                out.add(t);
+            }
         }
-        return null;
+        out.sort(java.util.Comparator.comparing(DataTypeOps::pathOf));
+        return out;
+    }
+
+    /** Up to five paths of {@code types}, comma separated, with ", ..." if there are more. */
+    static String joinPaths(List<DataType> types) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < types.size() && i < 5; i++) {
+            sb.append(i > 0 ? ", " : "").append(pathOf(types.get(i)));
+        }
+        return types.size() > 5 ? sb.append(", ...").toString() : sb.toString();
     }
 
     /**
@@ -417,7 +445,7 @@ public final class DataTypeOps {
     /**
      * Full path of a DataType (e.g. "/OpCodes/OpHeaderBytes"), or null if not resolvable.
      */
-    private static String pathOf(DataType dt) {
+    static String pathOf(DataType dt) {
         // CategoryPath.getPath(), not getName(): getName() is only the LEAF
         // category, which made /A/X/T and /B/X/T indistinguishable.
         return dt == null || dt.getCategoryPath() == null ? null : DataTypeSerializer.pathOf(dt);

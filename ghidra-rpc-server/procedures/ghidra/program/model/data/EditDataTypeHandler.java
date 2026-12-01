@@ -134,15 +134,40 @@ public final class EditDataTypeHandler implements RpcProcedure {
 
         // Explicit-JSON path: rename / move / replaceFields / addFields / addEntries.
         boolean[] touched = {false};
+        String oldName = target.getName();
         ctx.runWrite("EditDataType", () -> {
             doEdits(req, target, ctx);
             touched[0] = true;
         });
         if (!touched[0]) return RpcResponse.error("Edit failed for '" + target.getName() + "'.");
-        return appliedWarning(
+        RpcResponse resp = appliedWarning(
             new ShowDataTypeHandler.ConfirmResponse(
                 ctx.program().getDataTypeManager(), target, "edited"),
             target, ctx);
+        return namesakeWarning(resp, oldName, target, ctx);
+    }
+
+    /**
+     * After a rename, say so if other types still carry the old name. A
+     * rename is in place and takes every reference to THIS type along, but a
+     * same-named type in another category is a different type: it keeps its
+     * name and its own references, which reads as "the rename did nothing".
+     */
+    private static RpcResponse namesakeWarning(RpcResponse resp, String oldName, DataType dt,
+            RpcContext ctx) {
+        if (oldName.equals(dt.getName())) {
+            return resp;
+        }
+        List<DataType> left = DataTypeOps.programTypesNamed(ctx.program().getDataTypeManager(), oldName);
+        if (left.isEmpty()) {
+            return resp;
+        }
+        String note = "Renamed " + DataTypeOps.pathOf(dt) + " only. " + left.size()
+            + " other type(s) are still named '" + oldName + "': " + DataTypeOps.joinPaths(left)
+            + ". They are separate types with their own references; anything that still shows '"
+            + oldName + "' points at one of them.";
+        resp.warning = resp.warning == null ? note : note + " " + resp.warning;
+        return resp;
     }
 
     /**

@@ -160,3 +160,46 @@ class DataTypes(E2ETest):
             self.assertIn("Mid/", out, category)
             self.assertIn("Leaf/", out, category)
             self.assertIn("T ", out, category)
+
+
+class RenameFunctionDefinition(E2ETest):
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program)
+        self.ok("datatype", "replace", *self.f, "--kind", "funcdef", "--path", "/functions/noop_old_t",
+                "--return-type", "void",
+                "--parameters", '[{"name":"a","type":"byte"}]')
+        self.ok("datatype", "create", *self.f, "--name", "vt",
+                "--fields", '[{"name":"slot","type":"noop_old_t *"}]', "--kind", "struct")
+
+    def paths(self):
+        return {t["path"] for t in json.loads(self.ok("datatype", "list", *self.f, "--json").out)
+                if "noop" in t["path"]}
+
+    def field_type(self):
+        detail = json.loads(self.ok("datatype", "show", *self.f, "--path", "/vt", "--json").out)["detail"]
+        return detail["fields"][0]["type"]
+
+    def test_rename_is_in_place(self):
+        done = self.ok("datatype", "edit", *self.f, "--path", "/functions/noop_old_t", "--rename", "noop_new_t")
+        self.assertNotIn("still named", done.text)
+        self.fails("datatype", "show", *self.f, "--name", "noop_old_t")
+        self.fails("datatype", "show", *self.f, "--path", "/functions/noop_old_t")
+        self.assertEqual(self.paths(), {"/functions/noop_new_t", "/functions/noop_new_t *"})
+        self.assertEqual(self.field_type(), "noop_new_t *")
+        # A later edit of the renamed type is what the struct field sees.
+        self.ok("datatype", "edit", *self.f, "--path", "/functions/noop_new_t",
+                "--parameters", '[{"name":"a","type":"int"}]')
+        self.assertIn("(*slot)(int)", self.ok("datatype", "show", *self.f, "--path", "/vt").out)
+        self.assertEqual(self.paths(), {"/functions/noop_new_t", "/functions/noop_new_t *"})
+
+    def test_a_namesake_in_another_category_is_reported_not_hidden(self):
+        # Same name, other category: a different type, untouched by the rename.
+        self.ok("datatype", "create", *self.f, "--kind", "funcdef", "--name", "noop_old_t", "--return-type", "void")
+        self.fails("datatype", "show", *self.f, "--name", "noop_old_t", mentions="ambiguous")
+        self.ok("datatype", "show", *self.f, "--name", "noop_old_t", "--category", "/functions")
+        done = self.ok("datatype", "edit", *self.f, "--path", "/functions/noop_old_t", "--rename", "noop_new_t")
+        self.assertIn("still named 'noop_old_t': /noop_old_t", done.text)
+        self.assertEqual(self.field_type(), "noop_new_t *")
+        self.ok("datatype", "show", *self.f, "--name", "noop_old_t")
