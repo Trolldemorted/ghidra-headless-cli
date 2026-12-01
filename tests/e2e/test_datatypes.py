@@ -203,3 +203,60 @@ class RenameFunctionDefinition(E2ETest):
         self.assertIn("still named 'noop_old_t': /noop_old_t", done.text)
         self.assertEqual(self.field_type(), "noop_new_t *")
         self.ok("datatype", "show", *self.f, "--name", "noop_old_t")
+
+
+class TypeByPath(E2ETest):
+    """`--type` takes a name or a full path; a path is honoured exactly."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program)
+        # The same leaf name twice: a funcdef in /functions, and a root
+        # typedef that is a pointer to it.
+        self.ok("datatype", "replace", *self.f, "--kind", "funcdef", "--path", "/functions/dtor_t",
+                "--return-type", "void")
+        self.ok("datatype", "create", *self.f, "--kind", "typedef", "--name", "dtor_t",
+                "--base", "/functions/dtor_t *")
+        self.ok("datatype", "replace", *self.f, "--kind", "struct", "--path", "/Cat/Elem",
+                "--fields", '[{"name":"v","type":"short"}]')
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "S",
+                "--fields", '[{"name":"vtable","type":"longlong[2]"}]')
+
+    def retype(self, type_, **kw):
+        check = self.fails if "mentions" in kw or kw.pop("fails", False) else self.ok
+        return check("datatype", "set-field-type", *self.f, "--path", "/S", "--field", "vtable",
+                     "--type", type_, "--force", **kw)
+
+    def vtable(self):
+        detail = json.loads(self.ok("datatype", "show", *self.f, "--path", "/S", "--json").out)["detail"]
+        return detail["fields"][0]["type"], detail["fields"][0]["size"]
+
+    def test_root_path_wins_over_a_namesake_in_a_category(self):
+        self.retype("/dtor_t")
+        self.assertEqual(self.vtable(), ("dtor_t", 8))
+
+    def test_path_with_pointer_and_array_decorations(self):
+        # Largest first: a field can shrink, and grow back into the freed bytes.
+        self.retype("/Cat/Elem *[2]")
+        self.assertEqual(self.vtable(), ("Elem *[2]", 16))
+        self.retype("/dtor_t[2]")
+        self.assertEqual(self.vtable(), ("dtor_t[2]", 16))
+        self.retype("/functions/dtor_t *")
+        self.assertEqual(self.vtable(), ("dtor_t *", 8))
+        self.retype("/Cat/Elem[3]")
+        self.assertEqual(self.vtable(), ("Elem[3]", 6))
+
+    def test_bare_ambiguous_name_names_the_way_out(self):
+        self.retype("dtor_t", mentions='"/dtor_t *"')
+        self.retype("dtor_t *", mentions="ambiguous")
+
+    def test_a_path_is_not_a_name_search(self):
+        # Elem exists only in /Cat: "/Elem" is a miss, not "close enough".
+        self.retype("/Elem", mentions="/Cat/Elem")
+        self.retype("/Nope", fails=True)
+        self.retype("/Cat/Nope *", fails=True)
+        # Built-ins are in the root.
+        self.retype("/int")
+        self.assertEqual(self.vtable(), ("int", 4))
+        self.retype("/char *")
+        self.assertEqual(self.vtable(), ("char *", 8))

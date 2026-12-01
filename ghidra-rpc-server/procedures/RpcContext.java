@@ -3275,22 +3275,26 @@ public class RpcContext {
         }
         DataTypeManager dtm = active().getDataTypeManager();
         String parsed = name.trim();
-        // Multi-segment path: "/Cat/Type", "/A/B/Type", "/<archive>/Cat/Type".
-        // Anything with a second slash past the leading one is unambiguously a
-        // path (a leaf name cannot contain '/'). Delegate to the same lookup
-        // datatype show --path uses so archive-qualified paths and ambiguous
-        // category prefixes are handled the way the user expects. This is the
-        // path the user hits when the leaf name is ambiguous in their
-        // unprefixed --type; the error from the first call lists candidates
-        // and points them here.
-        if (parsed.startsWith("/") && parsed.indexOf('/', 1) > 0) {
-            return DataTypeOps.requireDataTypeByPath(this, parsed);
+        String leaf = parsed;
+        boolean isPath = parsed.startsWith("/");
+        if (isPath) {
+            // A leading slash means a PATH, and a path is honoured exactly:
+            // "/X" is the type X in the root category even when /Cat/X also
+            // exists. ("/X" used to be stripped to the leaf "X" and then
+            // rejected as ambiguous, with an error recommending "/X".)
+            DataType byPath = dataTypeByPath(dtm, parsed);
+            if (byPath != null) {
+                return byPath;
+            }
+            if (parsed.indexOf('/', 1) > 0) {
+                // Reports the miss, or resolves an archive-qualified path.
+                return DataTypeOps.requireDataTypeByPath(this, parsed);
+            }
+            // "/int", "/char *": built-ins have no entry in the program's
+            // root category until first used. Let the C parser try the leaf,
+            // but take its answer only if that type really lives in the root.
+            leaf = parsed.substring(1);
         }
-        // Strip a leading slash so "/X" and "X" behave identically — the
-        // DataTypeParser would fail on the slash otherwise.
-        String leaf = parsed.startsWith("/")
-            ? parsed.substring(parsed.lastIndexOf('/') + 1)
-            : parsed;
         // The C-syntax parser signals "no match" with EITHER a null return
         // OR an InvalidDataTypeException whose message starts with
         // "Unrecognized data type of" (verified across Ghidra 12.1.2 builds;
@@ -3306,8 +3310,13 @@ public class RpcContext {
         } catch (ghidra.program.model.data.InvalidDataTypeException e) {
             dt = null;
         }
-        if (dt != null) {
+        if (dt != null && (!isPath
+                || ghidra.program.model.data.CategoryPath.ROOT.equals(rootOf(dt).getCategoryPath()))) {
             return dt;
+        }
+        if (dt != null) {
+            throw new IllegalArgumentException("No data type at path '" + parsed + "'. '"
+                + rootOf(dt).getName() + "' is at " + rootOf(dt).getPathName() + ".");
         }
         // Parser returned null (or threw). The previous implementation
         // surfaced a single "Unknown data type: X" message that didn't
@@ -3315,7 +3324,58 @@ public class RpcContext {
         // one?" — chasing the second case as if it were the first is what
         // burned the bug-report time. List candidates so the caller can
         // pick the right one and re-run with a full path.
-        throw disambiguationError(dtm, leaf, name);
+        // Search by the base name: "X *" is ambiguous when X is.
+        java.util.regex.Matcher suffix = TYPE_SUFFIX.matcher(leaf);
+        String base = suffix.find() && suffix.start() > 0 ? leaf.substring(0, suffix.start()).trim() : leaf;
+        throw disambiguationError(dtm, base, name);
+    }
+
+    /** Matches the C decorations after a base type: {@code *}, {@code *32}, {@code [4]}. */
+    private static final java.util.regex.Pattern TYPE_SUFFIX =
+        java.util.regex.Pattern.compile("(\\s*(\\*\\d*|\\[\\d+\\]))+$");
+
+    /**
+     * Resolve {@code "/Cat/Type"}, optionally followed by pointer / array
+     * decorations ({@code "/Cat/Type *"}, {@code "/Cat/Type[4]"}), in the
+     * program DTM. The whole string is tried as a path first, because a
+     * pointer that already exists is itself a type named {@code "Type *"}.
+     * Returns null if the base path names nothing.
+     */
+    private static DataType dataTypeByPath(DataTypeManager dtm, String text) throws Exception {
+        DataType exact = DataTypeOps.findByExactPath(dtm, text);
+        if (exact != null) {
+            return exact;
+        }
+        java.util.regex.Matcher m = TYPE_SUFFIX.matcher(text);
+        if (!m.find() || m.start() == 0) {
+            return null;
+        }
+        DataType base = DataTypeOps.findByExactPath(dtm, text.substring(0, m.start()).trim());
+        if (base == null) {
+            return null;
+        }
+        // The parser takes `base` as given when the string starts with its
+        // name, so the decorations land on the type at this exact path.
+        try {
+            return new DataTypeParser(dtm, dtm, null, AllowedDataTypes.ALL)
+                .parse(base.getName() + m.group(), base);
+        } catch (ghidra.program.model.data.InvalidDataTypeException e) {
+            throw new IllegalArgumentException("Invalid data type '" + text + "': " + e.getMessage());
+        }
+    }
+
+    /** The named type under any pointer / array decorations. */
+    private static DataType rootOf(DataType dt) {
+        DataType t = dt;
+        while (true) {
+            if (t instanceof ghidra.program.model.data.Pointer p && p.getDataType() != null) {
+                t = p.getDataType();
+            } else if (t instanceof ghidra.program.model.data.Array a) {
+                t = a.getDataType();
+            } else {
+                return t;
+            }
+        }
     }
 
     /**
@@ -3361,8 +3421,9 @@ public class RpcContext {
                 sb.append(candidates.get(i));
             }
             if (candidates.size() > 5) sb.append(", ...");
-            sb.append(" — pass --type by full path (e.g. --type ")
-              .append(candidates.get(0)).append(")");
+            sb.append(" — pass the type by full path (e.g. \"").append(candidates.get(0))
+              .append("\"); add the decoration after it for a pointer or array (\"")
+              .append(candidates.get(0)).append(" *\")");
             return new IllegalArgumentException(sb.toString());
         }
         return new IllegalArgumentException("no data type named \"" + leaf + "\"");

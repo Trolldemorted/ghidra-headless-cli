@@ -189,7 +189,7 @@ public final class DataTypeOps {
      * only counts if its own path is {@code p}: without that check
      * {@code //X} would also match the unrelated root type {@code X}.
      */
-    static DataType findByExactPath(DataTypeManager dtm, String p) {
+    public static DataType findByExactPath(DataTypeManager dtm, String p) {
         for (int slash = p.lastIndexOf('/'); slash >= 0; slash = p.lastIndexOf('/', slash - 1)) {
             String name = p.substring(slash + 1);
             if (name.isEmpty()) {
