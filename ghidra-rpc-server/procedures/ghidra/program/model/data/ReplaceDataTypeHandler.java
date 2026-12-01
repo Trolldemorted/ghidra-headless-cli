@@ -179,7 +179,8 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
                 return RpcResponse.error("addDataType returned null for '"
                     + parsed.getName() + "'.");
             }
-            return new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced");
+            return new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced")
+                .withAutoNamed(result[0]);
         }
 
         // Explicit-JSON path. Build the type piece-by-piece and add it.

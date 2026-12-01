@@ -128,7 +128,7 @@ public final class EditDataTypeHandler implements RpcProcedure {
             // (struct <-> union) replaces the object and deletes the old one.
             return appliedWarning(
                 new ShowDataTypeHandler.ConfirmResponse(
-                    ctx.program().getDataTypeManager(), edited[0], "edited"),
+                    ctx.program().getDataTypeManager(), edited[0], "edited").withAutoNamed(edited[0]),
                 edited[0], ctx);
         }
 

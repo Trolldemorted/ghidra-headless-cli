@@ -83,7 +83,8 @@ public final class CreateDataTypeHandler implements RpcProcedure {
                 return RpcResponse.error("addDataType returned null for '"
                     + parsed.getName() + "'.");
             }
-            return new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "created");
+            return new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "created")
+                .withAutoNamed(result[0]);
         }
 
         // Explicit-JSON path. Build the type, pre-check the name, add.

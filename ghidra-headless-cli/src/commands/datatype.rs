@@ -136,9 +136,10 @@ pub enum Cmd {
         /// Notes:
         ///
         ///   Anonymous NESTED types ("union U { struct { int x; } s; };") are
-        ///   valid C; CParser auto-names them `_struct_N` (suffixing `.conflict`
-        ///   on collision). Name nested types explicitly if you want
-        ///   predictable field types.
+        ///   valid C; they are named `_struct_N` / `_union_N` with the
+        ///   next free N and reported on stderr; an existing type is never
+        ///   overwritten. Name nested types explicitly if you want predictable
+        ///   field types.
         ///
         ///   stdint.h types (`intN_t`, `uintN_t`) are NOT in CParser's
         ///   built-in map — both signed and unsigned variants fail with
@@ -225,9 +226,10 @@ pub enum Cmd {
         /// Notes:
         ///
         ///   Anonymous NESTED types ("union U { struct { int x; } s; };") are
-        ///   valid C; CParser auto-names them `_struct_N` (suffixing `.conflict`
-        ///   on collision). Name nested types explicitly if you want
-        ///   predictable field types.
+        ///   valid C; they are named `_struct_N` / `_union_N` with the
+        ///   next free N and reported on stderr; an existing type is never
+        ///   overwritten. Name nested types explicitly if you want predictable
+        ///   field types.
         ///
         ///   stdint.h types (`intN_t`, `uintN_t`) are NOT in CParser's
         ///   built-in map — both signed and unsigned variants fail with
@@ -1648,6 +1650,12 @@ fn print_confirm(response: &Json, name: &str, kind: &str, path: &str, size: i64)
     // size 0xc, 3 fields)` parses trivially).
     log::info!("{} {} {}\t{}\t{}", verb, name, kind, path, size);
     println!("{}", line);
+    // Anonymous nested definitions get a generated name; say which, so the
+    // caller knows what the field types are called.
+    if let Some(auto) = response.get("autoNamed").and_then(Json::as_array) {
+        let names: Vec<&str> = auto.iter().filter_map(Json::as_str).collect();
+        log::info!("anonymous nested types are named: {}", names.join(", "));
+    }
     Ok(())
 }
 

@@ -260,3 +260,68 @@ class TypeByPath(E2ETest):
         self.assertEqual(self.vtable(), ("int", 4))
         self.retype("/char *")
         self.assertEqual(self.vtable(), ("char *", 8))
+
+
+class AnonymousNestedTypes(E2ETest):
+    """The parser numbers anonymous nested types from 1 on every parse."""
+
+    FIRST = "struct A { union { long long big; char raw[64]; } u; };"
+    SECOND = "struct B { union { int x; struct { short lo; short hi; }; } pos; };"
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program)
+        made = self.ok("datatype", "create", *self.f, "--name", "A", "--definition", self.FIRST)
+        (self.union,) = self.named(made)
+
+    def named(self, result):
+        """The generated type paths a command reported."""
+        line = [l for l in result.err.splitlines() if "anonymous nested types are named" in l]
+        return line[0].split("named: ")[1].split(", ") if line else []
+
+    def size(self, path):
+        return json.loads(self.ok("datatype", "show", *self.f, "--path", path, "--json").out)["size"]
+
+    def check_first_is_intact(self):
+        self.assertEqual(self.size(self.union), 64)
+        self.assertEqual(self.size("/A"), 64)
+
+    def test_create_does_not_reuse_a_taken_name(self):
+        # Parsed on its own, SECOND's union gets the very name FIRST's has.
+        made = self.ok("datatype", "create", *self.f, "--name", "B", "--definition", self.SECOND)
+        self.check_first_is_intact()
+        self.assertEqual(self.size("/B"), 4)
+        names = self.named(made)
+        self.assertEqual(len(names), 2)
+        self.assertNotIn(self.union, names)
+        self.assertFalse([n for n in names if "conflict" in n], names)
+
+    def test_edit_and_replace_do_not_overwrite(self):
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "B",
+                "--fields", '[{"name":"x","type":"int"}]')
+        edited = self.named(self.ok("datatype", "edit", *self.f, "--path", "/B", "--definition", self.SECOND))
+        self.check_first_is_intact()
+        self.assertEqual(len(edited), 2)
+        self.assertNotIn(self.union, edited)
+        replaced = self.named(self.ok("datatype", "replace", *self.f, "--path", "/C", "--definition",
+                                      self.SECOND.replace("struct B", "struct C")))
+        self.check_first_is_intact()
+        # Same anonymous definitions as B's: the existing ones are reused.
+        self.assertEqual(replaced, edited)
+
+    def test_repeating_the_same_edit_adds_nothing(self):
+        before = self.ok("datatype", "list", *self.f, "--json").out
+        again = self.ok("datatype", "edit", *self.f, "--path", "/A", "--definition", self.FIRST)
+        self.assertEqual(self.named(again), [self.union])
+        self.assertEqual(self.ok("datatype", "list", *self.f, "--json").out, before)
+
+    def test_a_named_nested_definition_may_not_overwrite(self):
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Inner",
+                "--fields", '[{"name":"keep","type":"longlong"}]')
+        snippet = "struct A { struct Inner { char other; } in; };"
+        self.fails("datatype", "edit", *self.f, "--path", "/A", "--definition", snippet, mentions="Inner")
+        self.assertEqual(self.size("/Inner"), 8)
+        self.check_first_is_intact()
+        # Referring to it without a body is fine.
+        self.ok("datatype", "edit", *self.f, "--path", "/A", "--definition", "struct A { struct Inner in; };")
+        self.assertEqual(self.size("/A"), 8)

@@ -2,26 +2,44 @@ package procedures.ghidra.program.model.data;
 
 import ghidra.app.util.cparser.C.CParser;
 import ghidra.app.util.cparser.C.ParseException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import ghidra.program.model.data.Array;
+import ghidra.program.model.data.Composite;
 import ghidra.program.model.data.DataType;
+import ghidra.program.model.data.DataTypeComponent;
 import ghidra.program.model.data.DataTypeManager;
+import ghidra.program.model.data.Enum;
+import ghidra.program.model.data.FunctionDefinition;
+import ghidra.program.model.data.ParameterDefinition;
+import ghidra.program.model.data.Pointer;
+import ghidra.program.model.data.TypeDef;
 
 /**
  * Parse a single named C snippet ("{@code struct Foo { int x; };}") into a
  * {@link DataType} ready to be added to the program's DTM.
  *
- * The snippet is parsed directly into the program DTM. {@link CParser} adds
- * the parsed types to its destination, so by the time we return the type is
- * already known to the DTM — callers just resolve the conflict (create: add;
- * edit: replace the existing entry by name). Built-in primitives resolve via
- * the DTM's open archives; no separate {@code StandAloneDataTypeManager} is
- * needed because we WANT the type added.
+ * The parser resolves names against the program DTM but does not store what
+ * it builds ({@code new CParser(dtm)} is {@code storeDataType=false}): the
+ * result is a free-standing type, and its nested new types hang off it. They
+ * all reach the DTM when the caller adds the result, under the caller's
+ * conflict handler (create: add; edit / replace: REPLACE_HANDLER).
  *
- * <p>Mirrors the pyghidra idiom:
- * <pre>
- *     parser = CParser(dtm)
- *     parsed = parser.parse(snippet)
- *     dtm.addDataType(parsed, DataTypeConflictHandler.REPLACE_HANDLER)
- * </pre>
+ * <p><b>Nested definitions.</b> REPLACE applies to every new type in the
+ * graph, not just the top one. CParser names anonymous nested types
+ * {@code _struct_N} / {@code _union_N} / {@code enum_N} / {@code _func_N}
+ * from a counter that starts at 1 on every parse, so the second snippet with
+ * an anonymous union silently overwrote the {@code _union_1} of the first.
+ * {@link #parse} therefore renames each generated name that is taken by a
+ * different type to the next free number, and refuses a NAMED nested
+ * definition that would overwrite an existing, different type.
  *
  * <p><b>Named snippets only.</b> Ghidra's {@code CParser} does not register
  * anonymous composites/enums in its parsed-types maps, so {@code parser.parse}
@@ -77,7 +95,129 @@ final class CDefinitionParser {
             throw new IllegalArgumentException(
                 "C snippet must define a NAMED type (parsed result has no name).");
         }
+        protectExistingTypes(parsed, dtm);
         return parsed;
+    }
+
+    /** The names CParser generates for anonymous nested types. */
+    private static final Pattern GENERATED = Pattern.compile("(_struct_|_union_|enum_|_func_)\\d+");
+
+    /**
+     * Paths of the types with a parser-generated name that {@code dt} uses,
+     * directly or through other such types. For telling the caller what an
+     * anonymous nested definition ended up being called.
+     */
+    static List<String> generatedTypePaths(DataType dt) {
+        List<String> out = new ArrayList<>();
+        for (DataType t : reachable(dt, null)) {
+            if (t != dt && GENERATED.matcher(t.getName()).matches()) {
+                out.add(t.getPathName());
+            }
+        }
+        out.sort(null);
+        return out;
+    }
+
+    /**
+     * Make sure adding {@code root} cannot overwrite a type other than the
+     * one the caller addresses. Every NEW type under {@code root} (one that is
+     * not a live database type) is checked against the type already at its
+     * path: same definition is fine, a generated name moves to the next free
+     * number, a user-written name is an error.
+     */
+    private static void protectExistingTypes(DataType root, DataTypeManager dtm) {
+        Set<String> taken = new HashSet<>();
+        // Innermost first: an outer type compares equal only once its inner ones are settled.
+        for (DataType t : reachable(root, dtm)) {
+            if (t == root) {
+                continue;
+            }
+            DataType existing = dtm.getDataType(t.getCategoryPath(), t.getName());
+            boolean clash = existing != null && !existing.isEquivalent(t) || !taken.add(t.getPathName());
+            if (!clash) {
+                continue;
+            }
+            Matcher m = GENERATED.matcher(t.getName());
+            if (!m.matches()) {
+                throw new IllegalArgumentException("The C snippet also defines '" + t.getName()
+                    + "', and a different type already exists at " + t.getPathName()
+                    + ". It would be overwritten. Refer to it by name without a body, or "
+                    + "change it with its own edit.");
+            }
+            rename(t, freeOrSameName(t, m.group(1), dtm, taken));
+        }
+    }
+
+    /**
+     * A generated name for {@code t}: that of an existing type with the same
+     * definition if there is one below the first free number (so repeating a
+     * snippet does not pile up copies), else the first free number.
+     */
+    private static String freeOrSameName(DataType t, String prefix, DataTypeManager dtm,
+            Set<String> taken) {
+        for (int n = 1; ; n++) {
+            String candidate = prefix + n;
+            String path = t.getCategoryPath().extend(candidate).getPath();
+            DataType existing = dtm.getDataType(t.getCategoryPath(), candidate);
+            if (taken.contains(path) || existing != null && !existing.isEquivalent(t)) {
+                continue;
+            }
+            taken.add(path);
+            return candidate;
+        }
+    }
+
+    private static void rename(DataType t, String name) {
+        try {
+            t.setName(name);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Cannot name a nested anonymous type '" + name
+                + "': " + e.getMessage());
+        }
+    }
+
+    /**
+     * The named types reachable from {@code root}, children before parents.
+     * With {@code dtm} given, only the ones that are not live in it (the
+     * snippet's own new types), and live types are not descended into.
+     */
+    private static List<DataType> reachable(DataType root, DataTypeManager dtm) {
+        List<DataType> out = new ArrayList<>();
+        collect(root, dtm, new IdentityHashMap<>(), out);
+        return out;
+    }
+
+    private static void collect(DataType t, DataTypeManager dtm, Map<DataType, Boolean> seen,
+            List<DataType> out) {
+        if (t == null || seen.put(t, Boolean.TRUE) != null) {
+            return;
+        }
+        if (t instanceof Pointer p) {
+            collect(p.getDataType(), dtm, seen, out);
+            return;
+        }
+        if (t instanceof Array a) {
+            collect(a.getDataType(), dtm, seen, out);
+            return;
+        }
+        if (dtm != null && dtm.contains(t)) {
+            return;
+        }
+        if (t instanceof Composite c) {
+            for (DataTypeComponent comp : c.getDefinedComponents()) {
+                collect(comp.getDataType(), dtm, seen, out);
+            }
+        } else if (t instanceof TypeDef td) {
+            collect(td.getDataType(), dtm, seen, out);
+        } else if (t instanceof FunctionDefinition f) {
+            collect(f.getReturnType(), dtm, seen, out);
+            for (ParameterDefinition param : f.getArguments()) {
+                collect(param.getDataType(), dtm, seen, out);
+            }
+        } else if (!(t instanceof Enum)) {
+            return; // built-in or other leaf
+        }
+        out.add(t);
     }
 
     /** Longest accepted snippet. Real type definitions are far smaller. */

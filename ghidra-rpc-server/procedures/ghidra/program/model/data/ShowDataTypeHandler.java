@@ -2,6 +2,7 @@ package procedures.ghidra.program.model.data;
 
 import java.io.IOException;
 import java.io.StringWriter;
+import java.util.List;
 
 import com.google.gson.JsonObject;
 
@@ -250,6 +251,16 @@ public final class ShowDataTypeHandler implements RpcProcedure {
          *  "created X" vs "replaced X" vs "edited X" without the
          *  caller having to know which procedure invoked us. */
         public final String verb;
+        /** Paths of the nested types that carry a parser-generated name
+         *  ({@code _struct_N}, ...); set by the C-definition paths only. */
+        public List<String> autoNamed;
+
+        /** Record the generated names {@code dt} uses, if any. */
+        public ConfirmResponse withAutoNamed(DataType dt) {
+            List<String> paths = CDefinitionParser.generatedTypePaths(dt);
+            this.autoNamed = paths.isEmpty() ? null : paths;
+            return this;
+        }
 
         // Per-kind confirmation. Exactly one of these is set; gson omits
         // the others as null.
