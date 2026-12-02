@@ -389,3 +389,43 @@ class FieldPayloadKeys(E2ETest):
         self.ok("datatype", "create", *self.f, "--kind", "enum", "--name", "E3", "--enum-size", "4",
                 "--entries", json.dumps([{"name": "A", "value": 1, "comment": "first"}]))
         self.assertEqual(self.detail("/E3")["detail"]["entries"][0]["comment"], "first")
+
+
+class FieldByOffset(E2ETest):
+    """`--field @0xN` addresses the field that STARTS at N, never the one that contains it."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program, "--path", "/W")
+        self.ok("datatype", "create", "--file", self.program, "--kind", "struct", "--name", "Inner",
+                "--definition", "struct Inner { int s0; int s1; };")
+        self.ok("datatype", "create", "--file", self.program, "--kind", "struct", "--name", "W",
+                "--definition", "struct W { char pad[16]; Inner base; int a; };")
+
+    def fields(self):
+        out = self.ok("datatype", "show", *self.f, "--json").out
+        return [(f["name"], f["type"], f["offset"]) for f in json.loads(out)["detail"]["fields"]]
+
+    def test_an_offset_inside_a_field_is_refused_by_every_verb(self):
+        before = self.fields()
+        r = self.fails("datatype", "set-field-name", *self.f, "--field", "@0x4", "--name", "TRAP",
+                       mentions="No field starts at offset 0x4")
+        self.assertIn("inside field 'pad'", r.text)
+        self.assertIn("16 bytes", r.text)
+        self.assertIn("Use @0x0", r.text)
+        r = self.fails("datatype", "set-field-name", *self.f, "--field", "@0x14", "--name", "TRAP",
+                       mentions="inside field 'base'")
+        self.assertIn("/Inner", r.text)
+        self.assertIn("embeds that type by value", r.text)
+        self.fails("datatype", "set-field-comment", *self.f, "--field", "@0x4", "--comment", "x",
+                   mentions="No field starts at")
+        self.fails("datatype", "set-field-type", *self.f, "--field", "@0x4", "--type", "char",
+                   mentions="No field starts at")
+        self.assertEqual(self.fields(), before)
+
+    def test_the_start_offset_still_works(self):
+        self.ok("datatype", "set-field-name", *self.f, "--field", "@0x10", "--name", "renamed")
+        self.ok("datatype", "set-field-name", *self.f, "--field", "@0x18", "--name", "last")
+        self.assertEqual(self.fields(), [("pad", "char[16]", 0), ("renamed", "Inner", 16), ("last", "int", 24)])
+        self.fails("datatype", "set-field-name", *self.f, "--field", "@0x99", "--name", "x",
+                   mentions="No component at offset")

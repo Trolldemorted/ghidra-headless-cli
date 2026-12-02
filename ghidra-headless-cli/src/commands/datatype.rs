@@ -390,7 +390,8 @@ pub enum Cmd {
         /// Full data-type path
         #[arg(long)]
         path: String,
-        /// Field: name (first-match-wins) | @0xN (byte offset, struct only) | N (index)
+        /// Field: name (first-match-wins) | @0xN (byte offset where the field
+        /// STARTS, struct only; an offset inside a field is an error) | N (index)
         #[arg(long)]
         field: String,
         /// New field comment. Pass "" to clear. Required (use "" to clear).
@@ -425,7 +426,8 @@ pub enum Cmd {
         /// Full data-type path
         #[arg(long)]
         path: String,
-        /// Field: name (first-match-wins) | @0xN (byte offset, struct only) | N (index)
+        /// Field: name (first-match-wins) | @0xN (byte offset where the field
+        /// STARTS, struct only; an offset inside a field is an error) | N (index)
         #[arg(long)]
         field: String,
         /// New type (C-syntax like "int", "byte[16]", "MyStruct *", or a full
@@ -450,7 +452,8 @@ pub enum Cmd {
         /// Full data-type path
         #[arg(long)]
         path: String,
-        /// Field: name (first-match-wins) | @0xN (byte offset, struct only) | N (index)
+        /// Field: name (first-match-wins) | @0xN (byte offset where the field
+        /// STARTS, struct only; an offset inside a field is an error) | N (index)
         #[arg(long)]
         field: String,
         /// New bare field name (no path, no whitespace)

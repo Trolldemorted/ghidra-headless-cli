@@ -771,6 +771,24 @@ public final class DataTypeOps {
                     + Integer.toHexString(offset) + " in '" + path
                     + "'. Available offsets: " + availableOffsets(s));
             }
+            if (c.getOffset() != offset) {
+                // Inside a larger field: acting on it would change the
+                // CONTAINING field, which is never what @offset asks for.
+                ghidra.program.model.data.DataType ct = c.getDataType();
+                boolean embedded = ct instanceof ghidra.program.model.data.Composite
+                    || ct instanceof ghidra.program.model.data.Array
+                    || ct instanceof ghidra.program.model.data.TypeDef;
+                throw new IllegalArgumentException("No field starts at offset 0x"
+                    + Integer.toHexString(offset) + " in '" + path + "'. That offset is inside field '"
+                    + c.getFieldName() + "' (index " + c.getOrdinal() + ", offset 0x"
+                    + Integer.toHexString(c.getOffset()) + ", " + c.getLength() + " bytes, type "
+                    + ct.getPathName() + "), 0x" + Integer.toHexString(offset - c.getOffset())
+                    + " bytes in."
+                    + (embedded ? " The field embeds that type by value; its inner layout is edited"
+                        + " on that type, not through this one." : "")
+                    + " Use @0x" + Integer.toHexString(c.getOffset())
+                    + " to address the containing field itself.");
+            }
             return c.getOrdinal();
         }
         // Name search: first match wins; ambiguity is an error so the
