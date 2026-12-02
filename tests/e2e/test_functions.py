@@ -2,7 +2,7 @@
 
 import json
 
-from harness import E2ETest, SYM, hx
+from harness import E2ETest, FIXTURE32, SYM, hx
 
 
 class Functions(E2ETest):
@@ -184,3 +184,87 @@ class EmptyFunction(E2ETest):
         # With a body the analyses run, and twice() is seen calling helper again.
         self.ok("analysis", "stack", *self.f, *self.at)
         self.assertNotIn("body rebuilt", self.ok("function", "create", *self.f, *self.at).err)
+
+
+class CallSites(E2ETest):
+    """`stack call-sites`: what the decompiler is told and what it recovers, per call."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.program = cls.srv.fresh_program(analyze=True, fixture=FIXTURE32)
+
+    def sites(self, *args, program=None):
+        out = self.ok("stack", "call-sites", "--file", program or self.program, "--json", *args).out
+        return json.loads(out)["sites"]
+
+    def test_lists_every_call_with_the_arguments_the_decompiler_passes(self):
+        sites = self.sites("--function", "caller")
+        self.assertEqual([(s["kind"], s.get("targetName"), s["argCount"]) for s in sites],
+                         [("call", "one", 1), ("call", "add3", 3), ("call", "add3", 3),
+                          ("call", "std2", 2), ("indirect", None, 2)])
+        # No ADD ESP follows the call to one(); its argument is still found.
+        self.assertEqual([a["text"] for a in sites[0]["args"]], ["param_1"])
+        self.assertEqual([a["text"] for a in sites[1]["args"]][2], "0x7")
+        self.assertTrue(all(a["size"] == 4 for s in sites for a in s["args"]))
+        self.assertTrue(all(s["spBefore"] < 0 for s in sites), sites)
+
+    def test_extrapop_names_its_source(self):
+        one, add3, _, std2, indirect = self.sites("--function", "caller")
+        # cdecl: only the return address; stdcall: 8 argument bytes on top.
+        self.assertEqual((one["extrapop"], add3["extrapop"]), (4, 4))
+        self.assertEqual((std2["calleePurge"], std2["extrapop"], std2["extrapopSource"]), (8, 12, "callee-purge"))
+        self.assertEqual(indirect["extrapopSource"], "default-convention")
+        self.assertNotIn("target", indirect)
+        self.assertNotIn("override", one)
+
+    def test_an_override_is_reported_where_the_decompiler_uses_it(self):
+        program = self.srv.fresh_program(analyze=True, fixture=FIXTURE32)
+        before = self.sites("--function", "caller", program=program)
+        first_add3, second_add3, one, indirect = before[1], before[2], before[0], before[4]
+        self.ok("stack", "set-depth-change", "--file", program, "--address", "0x" + first_add3["address"],
+                "--stack-depth-change", "16")
+        # Equal to the default convention's extrapop: Ghidra does not treat it as an override.
+        self.ok("stack", "set-depth-change", "--file", program, "--address", "0x" + one["address"],
+                "--stack-depth-change", "4")
+        after = self.sites("--function", "caller", program=program)
+        self.assertEqual((after[1]["override"], after[1]["overrideUsed"], after[1]["extrapop"],
+                          after[1]["extrapopSource"]), (16, True, 16, "override"))
+        # Ghidra matches overrides by callee, so the other call to add3 gets it too.
+        self.assertNotIn("override", after[2])
+        self.assertEqual(after[2]["extrapop"], 16)
+        self.assertIn("another call to add3", after[2]["extrapopSource"])
+        self.assertEqual((after[0]["override"], after[0]["overrideUsed"], after[0]["extrapopSource"]),
+                         (4, False, "callee-purge"))
+        text = self.ok("stack", "call-sites", "--file", program, "--function", "caller").out.splitlines()
+        self.assertIn("override=4 (ignored)", text[0])
+        self.assertIn("extrapop=16 (override)  override=16  ", text[1])
+        self.assertEqual(second_add3["extrapop"], 4)
+        self.assertEqual(indirect["address"], after[4]["address"])
+
+    def test_one_site_and_its_text_row(self):
+        std2 = self.sites("--function", "caller")[3]
+        only = self.sites("--site", "0x" + std2["address"])
+        self.assertEqual(only, [std2])
+        row = self.ok("stack", "call-sites", "--file", self.program, "--site", "0x" + std2["address"]).out.strip()
+        self.assertRegex(row, r"^%s  call  std2 @ \w+  extrapop=12 \(callee-purge\)  sp=-?\d+\.\.-?\d+  "
+                              r"args=2 \[\w+:4, \w+:4\]$" % std2["address"])
+
+    def test_a_jump_to_another_function_is_a_tail_call(self):
+        sites = self.sites("--function", "tail")
+        self.assertEqual([(s["kind"], s["targetName"]) for s in sites], [("tail", "one")])
+
+    def test_misses_are_errors(self):
+        add3 = self.sites("--function", "caller")[1]
+        after_call = "0x%x" % (int(add3["address"], 16) + 5)
+        r = self.fails("stack", "call-sites", "--file", self.program, "--site", after_call, mentions="No call at")
+        self.assertEqual(r.out, "")
+        self.fails("stack", "call-sites", "--file", self.program, "--function", "tail",
+                   "--site", "0x" + add3["address"], mentions="is not inside tail")
+        self.fails("stack", "call-sites", "--file", self.program, "--function", "no_such_function",
+                   mentions="No function matched")
+        self.fails("stack", "call-sites", "--file", self.program, mentions="--function")
+        self.assertEqual(self.sites("--function", "one"), [])
+
+    def test_needs_no_password(self):
+        self.ok("stack", "call-sites", "--file", self.program, "--function", "caller", password=None)

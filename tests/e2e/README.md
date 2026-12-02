@@ -84,7 +84,7 @@ and `repo-client/repo-client.log` (second client).
 | `test_xrefs_callgraph.py` | xref flags, composite matches, call-graph edges and Mermaid output |
 | `test_namespaces.py` | classes, labels in namespaces, class deletion |
 | `test_datatypes.py` | create/edit/delete, built-in protection, fields, referrers, limits |
-| `test_functions.py` | function definitions, switch analysis, tags, decompiler variables, `function create` / `memory disassemble` on undefined bytes |
+| `test_functions.py` | function definitions, switch analysis, tags, decompiler variables, `function create` / `memory disassemble` on undefined bytes, `stack call-sites` (on the 32-bit `fixture32`) |
 | `fixture/` | `fixture.c`, the committed binary built from it, and `build.sh` |
 
 ## Writing a test

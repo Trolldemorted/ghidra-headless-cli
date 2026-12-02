@@ -25,6 +25,9 @@ import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIXTURE = os.path.join(REPO, "tests", "e2e", "fixture", "fixture")
+# 32-bit x86, stack-passed arguments (see fixture/fixture32.c). Tests address
+# its functions by name; `symbols()` only reads the 64-bit fixture.
+FIXTURE32 = os.path.join(REPO, "tests", "e2e", "fixture", "fixture32")
 WRITE_PASSWORD = "write-secret-for-tests"
 ADMIN_PASSWORD = "admin-secret-for-tests"
 # Small on purpose, so the oversized-request test does not need to send much.
@@ -248,7 +251,7 @@ class Server:
 
     # ---- programs ---------------------------------------------------------
 
-    def fresh_program(self, analyze=False):
+    def fresh_program(self, analyze=False, fixture=FIXTURE):
         """Import the fixture under a new name and return its project path.
 
         Not analysed unless asked: importing takes a fraction of a second,
@@ -258,7 +261,7 @@ class Server:
         """
         self._counter += 1
         name = "%s%03d.bin" % (self.PROGRAM_PREFIX, self._counter)
-        r = self.cli_run("file", "load", "--name", name, "--file", FIXTURE)
+        r = self.cli_run("file", "load", "--name", name, "--file", fixture)
         if not r.ok:
             raise AssertionError("import failed: %r" % r)
         path = "/" + name

@@ -67,7 +67,7 @@ enum Command {
         #[command(subcommand)]
         cmd: commands::function::Cmd,
     },
-    /// Stack-depth-change operations
+    /// Call-site stack effect: report per call, and stack-depth-change overrides
     Stack {
         #[command(subcommand)]
         cmd: commands::stack::Cmd,
