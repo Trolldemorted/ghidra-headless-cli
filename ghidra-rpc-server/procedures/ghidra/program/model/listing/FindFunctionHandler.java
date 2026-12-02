@@ -112,11 +112,32 @@ public final class FindFunctionHandler implements RpcProcedure {
                 if (addr == null) {
                     return RpcResponse.error("Invalid or missing address: " + query);
                 }
+                // Exact: the function whose ENTRY is this address. Answering
+                // with the function that merely contains it looked like a hit
+                // for a different function (callers read the name column).
+                Function f = ctx.program().getFunctionManager().getFunctionAt(addr);
+                if (f == null) {
+                    Function around = ctx.program().getFunctionManager().getFunctionContaining(addr);
+                    return RpcResponse.error("No function at " + addr + "."
+                        + (around == null ? "" : " It is inside " + around.getName() + " @ "
+                            + around.getEntryPoint() + "; search with field 'containing' "
+                            + "(--containing) for the function that contains an address."));
+                }
+                if (!noThunks || !f.isThunk()) {
+                    results.add(FunctionMatch.from(f, false));
+                }
+                break;
+            }
+            case CONTAINING: {
+                Address addr = ctx.parseAddress(query);
+                if (addr == null) {
+                    return RpcResponse.error("Invalid or missing address: " + query);
+                }
                 Function f = ctx.program().getFunctionManager().getFunctionContaining(addr);
                 if (f == null) {
-                    f = ctx.program().getFunctionManager().getFunctionAt(addr);
+                    return RpcResponse.error("No function contains " + addr + ".");
                 }
-                if (f != null && (!noThunks || !f.isThunk())) {
+                if (!noThunks || !f.isThunk()) {
                     results.add(FunctionMatch.from(f, false));
                 }
                 break;
@@ -126,16 +147,14 @@ public final class FindFunctionHandler implements RpcProcedure {
                 // same StringQuery predicate (substring/regex per
                 // --regex, case per --ignoreCase). Address is a single
                 // lookup at parseAddress(query) — if it parses, we
-                // include the function it resolves to.
+                // include the function that starts there.
                 Predicate<String> nameMatch = StringQuery.contains(req);
                 Predicate<String> tagMatch = StringQuery.contains(req);
                 Address probeAddr = ctx.parseAddress(query);
                 Function addrHit = null;
                 if (probeAddr != null) {
-                    addrHit = ctx.program().getFunctionManager().getFunctionContaining(probeAddr);
-                    if (addrHit == null) {
-                        addrHit = ctx.program().getFunctionManager().getFunctionAt(probeAddr);
-                    }
+                    // Entry address only, as with field 'address'.
+                    addrHit = ctx.program().getFunctionManager().getFunctionAt(probeAddr);
                 }
                 for (Function f : ctx.program().getFunctionManager().getFunctions(true)) {
                     ctx.monitor().checkCancelled();
@@ -183,7 +202,7 @@ public final class FindFunctionHandler implements RpcProcedure {
      * rejecting unknown {@code field} values here.
      */
     private enum Field {
-        ALL, NAME, TAG, ADDRESS;
+        ALL, NAME, TAG, ADDRESS, CONTAINING;
 
         static Field parse(String raw) {
             if (raw == null || raw.isEmpty() || raw.equalsIgnoreCase("all")) {
@@ -198,8 +217,11 @@ public final class FindFunctionHandler implements RpcProcedure {
             if (raw.equalsIgnoreCase("address")) {
                 return ADDRESS;
             }
+            if (raw.equalsIgnoreCase("containing")) {
+                return CONTAINING;
+            }
             throw new IllegalArgumentException(
-                "Invalid 'field' value '" + raw + "': expected one of all|name|tag|address.");
+                "Invalid 'field' value '" + raw + "': expected one of all|name|tag|address|containing.");
         }
     }
 }

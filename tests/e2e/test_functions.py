@@ -63,6 +63,19 @@ class Functions(E2ETest):
         asm = self.ok("function", "disassemble", *self.f, "--function", "twice").out
         self.assertEqual(asm.count("CALL"), 3)
 
+    def test_find_by_address_is_an_exact_entry_lookup(self):
+        entry, inside = SYM["twice"], SYM["twice"] + 4
+        find = ("function", "find", *self.f, "--query")
+        self.assertEqual(self.ok(*find, hx(entry), "--address").out.split(), [hx(entry)[2:].zfill(8), "twice"])
+        # An address inside twice() is not "twice": it used to be reported as a hit.
+        miss = self.fails(*find, hx(inside), "--address", mentions="No function at")
+        self.assertEqual(miss.out, "")
+        self.assertIn("inside twice", miss.err)
+        self.assertEqual(self.ok(*find, hx(inside)).out, "")
+        self.assertEqual(self.ok(*find, hx(inside), "--containing").out.split()[1], "twice")
+        self.fails(*find, hx(SYM["g_blob"]), "--containing", mentions="No function contains")
+        self.fails(*find, hx(SYM["g_blob"]), "--address", mentions="No function at")
+
     def test_decompiler_variable_rename(self):
         code = self.ok("function", "decompile", *self.f, "--function", "helper").out
         self.assertIn("param_1", code)

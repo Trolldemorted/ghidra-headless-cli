@@ -2,9 +2,11 @@
 //!
 //! Unified replacement for the older `FindFunctionsByName` and
 //! `FindFunctionsByTag` server procedures; adds address lookup.
-//! --query is the search string (mandatory). --name / --tag / --address
-//! are mutually-exclusive scoping flags: when none is given the query
-//! is matched against names AND tags AND addresses (the "all" default).
+//! --query is the search string (mandatory). --name / --tag / --address /
+//! --containing are mutually-exclusive scoping flags: when none is given the
+//! query is matched against names AND tags AND entry addresses (the "all"
+//! default). --address is an exact entry lookup; --containing resolves an
+//! address inside a function.
 
 use clap::{Args, ValueEnum};
 
@@ -20,14 +22,22 @@ pub struct FindArgs {
     #[arg(long)]
     query: String,
     /// Restrict the search to function names [default: search names + tags + addresses]
-    #[arg(long, conflicts_with_all = ["tag", "address"])]
+    #[arg(long, conflicts_with_all = ["tag", "address", "containing"])]
     name: bool,
     /// Restrict the search to function tags [default: search names + tags + addresses]
-    #[arg(long, conflicts_with_all = ["name", "address"])]
+    #[arg(long, conflicts_with_all = ["name", "address", "containing"])]
     tag: bool,
-    /// Interpret the query as an address; returns the function at it [default: search names + tags + addresses]
-    #[arg(long, conflicts_with_all = ["name", "tag"])]
+    /// Interpret the query as an address and return the function that STARTS
+    /// there. Fails with "No function at ..." if none does, also when the
+    /// address is inside a function (see --containing)
+    /// [default: search names + tags + entry addresses]
+    #[arg(long, conflicts_with_all = ["name", "tag", "containing"])]
     address: bool,
+    /// Interpret the query as an address and return the function whose body
+    /// contains it. Column 1 is that function's entry, not the query. Fails
+    /// if no function contains the address
+    #[arg(long, conflicts_with_all = ["name", "tag", "address"])]
+    containing: bool,
     /// Treat the query as a regular expression [default: false]
     #[arg(long)]
     regex: bool,
@@ -82,6 +92,8 @@ pub fn run_find(args: FindArgs, client: &Client) -> Result<(), ()> {
         "tag"
     } else if args.address {
         "address"
+    } else if args.containing {
+        "containing"
     } else {
         "all"
     };
