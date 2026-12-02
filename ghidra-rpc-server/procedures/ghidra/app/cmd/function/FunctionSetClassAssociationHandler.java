@@ -81,6 +81,7 @@ public final class FunctionSetClassAssociationHandler implements RpcProcedure {
         GhidraClass gc = (GhidraClass) resolved;
 
         String[] error = { null };
+        String[] absorbed = { null };
         try {
             ctx.runWrite("function set-class-association " + entry, () -> {
                 try {
@@ -88,6 +89,7 @@ public final class FunctionSetClassAssociationHandler implements RpcProcedure {
                     // committed on the function in place). createClassStructIfNeeded
                     // fires automatically inside the call (on first edit / first
                     // association) to materialize a stub struct if none exists.
+                    absorbed[0] = LeftoverLabel.absorb(function, gc, function.getName());
                     function.setParentNamespace(gc);
                 } catch (Exception e) {
                     error[0] = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
@@ -101,7 +103,7 @@ public final class FunctionSetClassAssociationHandler implements RpcProcedure {
         }
         return new FunctionSetClassAssociationResponse(
             function.getName(),
-            gc.getName(true));
+            gc.getName(true), absorbed[0]);
     }
 
     @Override
@@ -117,8 +119,12 @@ public final class FunctionSetClassAssociationHandler implements RpcProcedure {
         final String functionName;
         final String classPath;
 
-        FunctionSetClassAssociationResponse(String functionName, String classPath) {
+        /** A label with the function's name in the class at the entry, replaced by the function. */
+        final String absorbedLabel;
+
+        FunctionSetClassAssociationResponse(String functionName, String classPath, String absorbedLabel) {
             this.success = true;
+            this.absorbedLabel = absorbedLabel;
             this.functionName = functionName;
             this.classPath = classPath;
         }

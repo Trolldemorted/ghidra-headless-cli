@@ -11,6 +11,8 @@ import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.listing.Listing;
+import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolType;
 
 import procedures.ghidra.app.cmd.disassemble.DisassembleCommandHandler;
 
@@ -87,7 +89,32 @@ public final class CreateFunctionCmdHandler implements RpcProcedure {
         if (existing != null && !existing.isExternal() && !FunctionCode.hasCode(existing)) {
             return RpcResponse.error(noInstructionAt(listing, entry));
         }
-        return new CreateFunctionResponse(disassembled, null);
+        RpcResponse done = new CreateFunctionResponse(disassembled, null);
+        if (existing != null && name != null && !name.isEmpty()) {
+            done.warning = sameNameElsewhere(existing);
+        }
+        return done;
+    }
+
+    /**
+     * A function created with a name does not take over a label of that name
+     * in another namespace (see {@link LeftoverLabel}); without a name it
+     * would have. Say so, because the label is what a deleted class member
+     * leaves behind and it blocks nothing until the function is moved.
+     */
+    private static String sameNameElsewhere(Function f) {
+        for (Symbol s : f.getProgram().getSymbolTable().getSymbols(f.getEntryPoint())) {
+            if (s.getSymbolType() == SymbolType.LABEL && s.getName().equals(f.getName())
+                    && !s.getParentNamespace().equals(f.getParentNamespace())) {
+                String ns = NamespaceResolve.slashPath(s.getParentNamespace());
+                return "The function was created as " + f.getName(true) + ", but a label " + s.getName(true)
+                    + " is at this address too (what deleting a function leaves of its name). If the function"
+                    + " belongs there: `function set-namespace --address " + f.getEntryPoint() + " --namespace "
+                    + ns + " --name " + f.getName() + "` moves it and replaces the label. `function create`"
+                    + " without --name would have taken the label's name and namespace.";
+            }
+        }
+        return null;
     }
 
     private static String noInstructionAt(Listing listing, Address entry) {

@@ -195,6 +195,100 @@ class SplitOutVariable(E2ETest):
         self.assertEqual(self.code(), before)
 
 
+class MergeFunctions(E2ETest):
+    """A procedure cut in two: `function merge`, and the label a deleted function leaves behind."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True, fixture=FIXTURE32)
+        self.f = ("--file", self.program)
+        self.stub = self.entry("caller")
+        # A class member with a signature, then cut after its first call.
+        self.ok("namespace", "create-class", *self.f, "--parent", "/", "--name", "K")
+        self.ok("function", "set-class-association", *self.f, "--address", self.stub, "--class", "/K")
+        self.ok("function", "update", *self.f, "--address", self.stub, "--calling-convention", "__thiscall",
+                "--return-type", "int", "--parameter", "v=int")
+        ins = json.loads(self.ok("function", "disassemble", *self.f, "--address", self.stub, "--json").out)
+        self.whole = len(ins["instructions"])
+        self.rest = "0x" + ins["instructions"][5]["address"]
+        self.ok("function", "create", *self.f, "--address", self.rest)
+
+    def entry(self, name):
+        return "0x" + self.ok("function", "find", *self.f, "--query", name, "--name").out.split()[0]
+
+    def shown(self, address=None):
+        return json.loads(self.ok("function", "show", *self.f, "--address", address or self.stub, "--json").out)
+
+    def instructions(self, address=None):
+        out = self.ok("function", "disassemble", *self.f, "--address", address or self.stub, "--json").out
+        return json.loads(out)["count"]
+
+    def test_merge_keeps_the_function_and_gives_it_the_whole_body(self):
+        self.assertEqual(self.instructions(), 5)
+        r = self.ok("function", "merge", *self.f, "--address", self.rest, "--into", self.stub)
+        self.assertRegex(r.out, r"^K::caller @ \w+: absorbed FUN_\w+ @ \w+\n body: 12 -> 79 byte")
+        self.assertNotIn("WARN", r.err)
+        self.assertEqual(self.instructions(), self.whole)
+        shown = self.shown()
+        self.assertEqual((shown["name"], shown["namespace"], shown["callingConvention"], shown["returnType"]),
+                         ("caller", "/K", "__thiscall", "int"))
+        self.assertEqual([(p["name"], p["dataType"]) for p in shown["parameters"]], [("this", "K *"), ("v", "int")])
+        self.fails("function", "show", *self.f, "--address", self.rest, mentions="No function at")
+
+    def test_the_wrong_way_round_and_other_misses_change_nothing(self):
+        merge = ("function", "merge", *self.f)
+        r = self.fails(*merge, "--address", self.stub, "--into", self.rest, mentions="Nothing was merged")
+        self.assertIn("runs FIRST", r.text)
+        self.fails(*merge, "--address", self.stub, "--into", self.stub, mentions="same function")
+        self.fails(*merge, "--address", self.rest, "--into", "0x" + "%x" % (int(self.stub, 16) + 1),
+                   mentions="No function at")
+        # Unrelated functions: the flow of add3 never reaches one.
+        self.fails(*merge, "--address", self.entry("one"), "--into", self.entry("add3"),
+                   mentions="does not run on into")
+        self.fails(*merge, "--address", self.rest, "--into", self.stub, password=None, mentions="password")
+        self.assertEqual(self.instructions(), 5)
+        self.assertEqual(self.shown(self.rest)["entryPoint"], self.rest[2:])
+        self.assertEqual(self.shown()["namespace"], "/K")
+        self.assertEqual(self.shown(self.entry("one"))["name"], "one")
+
+    def test_what_goes_with_the_absorbed_function_is_reported(self):
+        # tail ends in a jump to one, which is also called from elsewhere.
+        tail, one = self.entry("tail"), self.entry("one")
+        self.ok("function", "update", *self.f, "--address", one, "--calling-convention", "__cdecl",
+                "--return-type", "int", "--parameter", "a=int")
+        parts = self.instructions(tail) + self.instructions(one)
+        r = self.ok("function", "merge", *self.f, "--address", one, "--into", tail)
+        self.assertIn("label kept at %s: one" % one[2:], r.out)
+        self.assertIn("tail call(s) made plain jumps again at: ", r.out)
+        self.assertEqual(self.instructions(tail), parts)
+        self.assertIn("its signature `int __cdecl one(int a)`", r.err)
+        self.assertRegex(r.err, r"\d+ call\(s\) still target %s" % one[2:])
+        self.assertIn("one", self.ok("memory", "get-label", *self.f, "--address", one).out)
+
+    def test_delete_says_that_the_name_stays_and_create_takes_it_back(self):
+        self.ok("function", "delete", *self.f, "--address", self.rest)
+        r = self.ok("function", "delete", *self.f, "--address", self.stub)
+        self.assertIn("as the label K::caller", r.err)
+        r = self.ok("function", "create", *self.f, "--address", self.stub)
+        self.assertNotIn("WARN", r.err)
+        shown = self.shown()
+        self.assertEqual((shown["name"], shown["namespace"]), ("caller", "/K"))
+        self.assertEqual(self.instructions(), self.whole)
+
+    def test_a_leftover_label_no_longer_blocks_the_move_into_its_namespace(self):
+        for verb in (("set-class-association", "--class", "/K"),
+                     ("set-namespace", "--namespace", "/K", "--name", "caller")):
+            self.ok("function", "delete", *self.f, "--address", self.stub)
+            r = self.ok("function", "create", *self.f, "--address", self.stub, "--name", "caller")
+            self.assertIn("a label K::caller is at this address too", r.err)
+            self.assertIn("function set-namespace", r.err)
+            self.assertEqual(self.shown()["namespace"], "/")
+            r = self.ok("function", verb[0], *self.f, "--address", self.stub, *verb[1:])
+            self.assertIn("label K::caller at this address was replaced", r.err)
+            self.assertEqual(self.shown()["namespace"], "/K")
+            labels = self.ok("memory", "get-label", *self.f, "--address", self.stub)
+            self.assertNotIn("label(s) total", labels.err)
+
+
 class UndefinedCode(E2ETest):
     """Code that nothing has disassembled yet: `function create` and `memory disassemble`."""
 

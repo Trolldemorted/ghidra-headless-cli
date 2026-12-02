@@ -60,6 +60,7 @@ public final class FunctionSetNamespaceHandler implements RpcProcedure {
         }
 
         String[] error = { null };
+        String[] absorbed = { null };
         try {
             ctx.runWrite("function set-namespace " + entry, () -> {
                 try {
@@ -68,6 +69,7 @@ public final class FunctionSetNamespaceHandler implements RpcProcedure {
                     // set-class-association variant restricts to GhidraClass so
                     // the auto-stub contract is enforced; this verb leaves the
                     // target type to the caller.
+                    absorbed[0] = LeftoverLabel.absorb(function, target, leaf);
                     function.setParentNamespace(target);
                     function.setName(leaf, ctx.sourceType(RpcContext.optStr(req, "source")));
                 } catch (Exception e) {
@@ -82,7 +84,7 @@ public final class FunctionSetNamespaceHandler implements RpcProcedure {
         }
         return new FunctionSetNamespaceResponse(
             function.getName(),
-            slashPath(target));
+            slashPath(target), absorbed[0]);
     }
 
     /** Render a namespace's full path as {@code "/Foo/Bar"} (matches --class syntax). */
@@ -109,8 +111,12 @@ public final class FunctionSetNamespaceHandler implements RpcProcedure {
         final String functionName;
         final String namespacePath;
 
-        FunctionSetNamespaceResponse(String functionName, String namespacePath) {
+        /** A label with the target name and namespace at the entry, replaced by the function. */
+        final String absorbedLabel;
+
+        FunctionSetNamespaceResponse(String functionName, String namespacePath, String absorbedLabel) {
             this.success = true;
+            this.absorbedLabel = absorbedLabel;
             this.functionName = functionName;
             this.namespacePath = namespacePath;
         }

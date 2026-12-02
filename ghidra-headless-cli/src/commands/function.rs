@@ -127,12 +127,49 @@ pub enum Cmd {
         #[arg(long)]
         address: String,
     },
-    /// Delete the function at an address
+    /// Delete the function at an address (its instructions stay, and so
+    /// does its name)
+    ///
+    /// Ghidra keeps a non-default name as a LABEL at the entry, in the
+    /// namespace the function was in. `function create` WITHOUT `--name`
+    /// turns that label back into the function, name and namespace; with
+    /// `--name` the function is created in the global namespace beside it.
+    /// The signature and variables are gone either way. To join a function
+    /// that was cut in two, use `function merge`: it keeps them.
     Delete {
         #[arg(long = "file", value_name = "FILE")]
         program: String,
         #[arg(long)]
         address: String,
+    },
+    /// Merge a function into the one whose code runs on into it
+    ///
+    /// For a procedure that Ghidra cut in two: a first part (often a few
+    /// instructions) and a second function that starts where the first
+    /// ends. The function at `--address` is deleted and the body of the
+    /// function at `--into` is recomputed by following its jumps and
+    /// fall-throughs, as `function create` does. The function at `--into`
+    /// stays the same object: name, namespace, signature, variables and
+    /// comments are kept.
+    ///
+    /// A jump from the first part to the second that analysis had marked as
+    /// a tail call (flow override CALL_RETURN) is made a plain jump again.
+    ///
+    /// Fails, changing nothing, when the code of `--into` does not reach
+    /// `--address`. What was stored on the deleted function (signature,
+    /// variables) is discarded and listed; a non-default name stays as a
+    /// label. Calls that target the old entry are counted: they are
+    /// usually why the function was there, and a later auto-analysis may
+    /// create it again.
+    Merge {
+        #[arg(long = "file", value_name = "FILE")]
+        program: String,
+        /// Entry of the function to absorb (the later part); it is deleted
+        #[arg(long)]
+        address: String,
+        /// Entry of the function to keep (the part that runs first)
+        #[arg(long)]
+        into: String,
     },
     /// Read back a function's stored signature (calling convention, return
     /// type, parameter list with names and types, stack purge, stack frame
@@ -560,12 +597,61 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             println!("{} {} ({})", verb, path, name);
             Ok(())
         }
-        Cmd::Delete { program, address } => client.run_simple(
-            Req::new("DeleteFunctionCmd")
-                .str("file", program)
-                .str("address", address)
-                .build(),
-        ),
+        Cmd::Delete { program, address } => {
+            let response = client.invoke(
+                Req::new("DeleteFunctionCmd")
+                    .str("file", program)
+                    .str("address", &address)
+                    .build(),
+            )?;
+            if let Some(label) = response.get("keptLabel").and_then(Json::as_str) {
+                log::info!(
+                    "the name stays at {} as the label {} (`function create` without --name takes it back; \
+                     `memory delete-label` removes it)",
+                    address,
+                    label
+                );
+            }
+            log::info!("DeleteFunctionCmd: success");
+            Ok(())
+        }
+        Cmd::Merge {
+            program,
+            address,
+            into,
+        } => {
+            let response = client.invoke(
+                Req::new("MergeFunctions")
+                    .str("file", program)
+                    .str("address", address)
+                    .str("into", into)
+                    .build(),
+            )?;
+            let s = |k: &str| response.get(k).and_then(Json::as_str).unwrap_or("?");
+            let n = |k: &str| response.get(k).and_then(Json::as_i64).unwrap_or(0);
+            println!(
+                "{} @ {}: absorbed {} @ {}",
+                s("function"),
+                s("entry"),
+                s("merged"),
+                s("mergedEntry")
+            );
+            println!(
+                " body: {} -> {} byte(s), {}..{}",
+                n("bodyBytesBefore"),
+                n("bodyBytes"),
+                s("bodyStart"),
+                s("bodyEnd")
+            );
+            if let Some(jumps) = response.get("jumpsRestored").and_then(Json::as_array) {
+                let at: Vec<&str> = jumps.iter().filter_map(Json::as_str).collect();
+                println!(" tail call(s) made plain jumps again at: {}", at.join(", "));
+            }
+            if let Some(label) = response.get("keptLabel").and_then(Json::as_str) {
+                println!(" label kept at {}: {}", s("mergedEntry"), label);
+            }
+            Ok(())
+        }
         Cmd::Show {
             program,
             address,
@@ -743,7 +829,8 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             program,
             address,
             class,
-        } => client.run_simple(
+        } => absorbing(
+            client,
             Req::new("FunctionSetClassAssociation")
                 .str("file", program)
                 .str("address", address)
@@ -756,7 +843,8 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             namespace,
             name,
             source,
-        } => client.run_simple(
+        } => absorbing(
+            client,
             Req::new("FunctionSetNamespace")
                 .str("file", program)
                 .str("address", address)
@@ -842,4 +930,23 @@ fn print_show_function(response: &Json) {
             }
         }
     }
+}
+
+/// Run a namespace move and say when it replaced a label that held the
+/// function's new name already (what a deleted function leaves behind).
+fn absorbing(client: &Client, request: Json) -> Result<(), ()> {
+    let name = request
+        .get("procedure")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    let response = client.invoke(request)?;
+    if let Some(label) = response.get("absorbedLabel").and_then(Json::as_str) {
+        log::info!(
+            "the label {} at this address was replaced by the function",
+            label
+        );
+    }
+    log::info!("{}: success", name);
+    Ok(())
 }
