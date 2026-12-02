@@ -323,13 +323,23 @@ pub enum Cmd {
         /// `set-variant-comment` below).
         #[arg(long)]
         description: Option<String>,
-        /// Drop all existing fields before adding (struct/union) [default: false]
+        /// Drop all existing fields before adding (struct/union) [default: false].
+        /// The description stays, and so does the comment of every field that
+        /// is added back under the same name without a comment of its own.
         #[arg(long)]
         replace_fields: bool,
         /// Fields to append as a C snippet: "struct { long long sum; char tag; };".
         /// The target type's name is auto-injected for anonymous snippets. The
         /// snippet's kind must match the target (struct/union/enum); mismatch
         /// returns an error before commit.
+        ///
+        /// What C text cannot say is taken from the type as it is now: the
+        /// description, the comment of every field (or enum entry) that keeps
+        /// its name, and the named function type of a function-pointer field
+        /// whose signature is unchanged. A function-pointer field that is new
+        /// or changed gets the one named function type in the program with
+        /// that signature if there is exactly one, else a generated
+        /// `/functions/_func_N`. All of this is reported on stderr.
         ///
         /// NOT routed for FunctionDefinition targets — the C parser
         /// (CDefinitionParser) only handles struct/union/enum, and the
@@ -1669,6 +1679,15 @@ fn print_confirm(response: &Json, name: &str, kind: &str, path: &str, size: i64)
     if let Some(auto) = response.get("autoNamed").and_then(Json::as_array) {
         let names: Vec<&str> = auto.iter().filter_map(Json::as_str).collect();
         log::info!("anonymous nested types are named: {}", names.join(", "));
+    }
+    // A C snippet cannot name the type of `void (*f)(int)`; say where the
+    // existing named type was kept instead of a new `_func_N`.
+    if let Some(reused) = response.get("reusedTypes").and_then(Json::as_array) {
+        let names: Vec<&str> = reused.iter().filter_map(Json::as_str).collect();
+        log::info!("kept existing field types: {}", names.join(", "));
+    }
+    if let Some(kept) = response.get("preserved").and_then(Json::as_str) {
+        log::info!("carried over from the previous version: {}", kept);
     }
     Ok(())
 }

@@ -482,3 +482,106 @@ class FlattenedNestedType(E2ETest):
         r = self.ok("datatype", "edit", *self.f, "--path", "/Ptr", "--replace-fields",
                     "--add-fields", json.dumps([{"name": "p", "type": "void *"}]))
         self.assertNotIn("no longer embeds", r.err)
+
+
+class DefinitionKeepsWhatCCannotSay(E2ETest):
+    """Re-parsing a type through --definition keeps named function types, description and comments."""
+
+    VT = ("struct VT { void (*getSize)(struct CDrawable *, int *); int (*twin)(int); int x; };")
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program)
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "CDrawable",
+                "--definition", "struct CDrawable { int v; };")
+        self.funcdef("CDrawable_GetSize", "void", [("self", "CDrawable *"), ("out", "int *")], "__thiscall")
+        self.funcdef("Twin_A", "int", [("a", "int")])
+        self.funcdef("Twin_B", "int", [("b", "int")])
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "VT", "--fields", json.dumps([
+            {"name": "getSize", "type": "CDrawable_GetSize *", "comment": "slot 0"},
+            {"name": "twin", "type": "Twin_B *", "comment": "slot 1"},
+            {"name": "x", "type": "int", "comment": "the x"}]))
+        self.ok("datatype", "edit", *self.f, "--path", "/VT", "--description", "provenance of VT")
+
+    def funcdef(self, name, ret, params, convention=None):
+        extra = ("--calling-convention", convention) if convention else ()
+        self.ok("datatype", "create", *self.f, "--kind", "funcdef", "--name", name, "--return-type", ret,
+                "--parameters", json.dumps([{"name": n, "type": t} for n, t in params]), *extra)
+
+    def detail(self, path="/VT"):
+        return json.loads(self.ok("datatype", "show", *self.f, "--path", path, "--json").out)["detail"]
+
+    def fields(self):
+        return [(f["name"], f["type"], f.get("comment")) for f in self.detail()["fields"]]
+
+    def generated(self):
+        return [line for line in self.ok("datatype", "list", *self.f).out.splitlines() if "_func_" in line]
+
+    def test_the_same_definition_again_changes_nothing(self):
+        before = self.fields()
+        r = self.ok("datatype", "edit", *self.f, "--path", "/VT", "--definition", self.VT)
+        self.assertEqual(self.fields(), before)
+        self.assertEqual(self.detail()["description"], "provenance of VT")
+        self.assertEqual(self.generated(), [])
+        self.assertIn("getSize: /CDrawable_GetSize", r.err)
+        # Twin_A has the same signature; the field keeps the one it had.
+        self.assertIn("twin: /Twin_B", r.err)
+        self.assertIn("description, 3 field comment(s)", r.err)
+        self.assertNotIn("WARN", r.err)
+        # The named type itself is untouched: C text cannot say __thiscall or name the parameters.
+        named = self.detail("/CDrawable_GetSize")
+        self.assertEqual(named["callingConvention"], "__thiscall")
+        self.assertEqual([p["name"] for p in named["parameters"]], ["self", "out"])
+
+    def test_a_dropped_slot_keeps_the_rest_and_names_the_lost_comment(self):
+        r = self.ok("datatype", "edit", *self.f, "--path", "/VT", "--definition",
+                    "struct VT { void (*getSize)(struct CDrawable *, int *); int (*twin)(int); };")
+        self.assertEqual(self.fields(), [("getSize", "CDrawable_GetSize *", "slot 0"), ("twin", "Twin_B *", "slot 1")])
+        self.assertIn("1 comment(s) of '/VT' were dropped", r.err)
+        self.assertIn(": x.", r.err)
+
+    def test_new_fields(self):
+        r = self.ok("datatype", "edit", *self.f, "--path", "/VT", "--definition",
+                    "struct VT { void (*getSize)(struct CDrawable *, int *); int (*twin)(int); int x;"
+                    " void (*fresh)(struct CDrawable *, int *); int (*amb)(int); long (*novel)(long); };")
+        types = {name: typ for name, typ, _ in self.fields()}
+        # Exactly one named function type has this signature: use it.
+        self.assertEqual(types["fresh"], "CDrawable_GetSize *")
+        # Two do (Twin_A, Twin_B) or none does: a generated type, and it is reported.
+        self.assertRegex(types["amb"], r"^_func_\d+ \*$")
+        self.assertRegex(types["novel"], r"^_func_\d+ \*$")
+        self.assertNotEqual(types["amb"], types["novel"])
+        self.assertIn("anonymous nested types are named", r.err)
+        self.assertEqual(len(self.generated()) // 2, 2, self.generated())  # each with its pointer
+
+    def test_a_changed_signature_is_a_new_type_not_an_edit_of_the_named_one(self):
+        self.ok("datatype", "edit", *self.f, "--path", "/VT", "--definition",
+                "struct VT { int (*getSize)(struct CDrawable *); int (*twin)(int); int x; };")
+        self.assertRegex(self.fields()[0][1], r"^_func_\d+ \*$")
+        self.assertEqual(self.detail("/CDrawable_GetSize")["returnType"], "void")
+
+    def test_replace_fields_keeps_comments_by_name_and_the_description(self):
+        r = self.ok("datatype", "edit", *self.f, "--path", "/VT", "--replace-fields", "--add-fields", json.dumps([
+            {"name": "x", "type": "long"}, {"name": "twin", "type": "Twin_A *", "comment": "now A"}]))
+        self.assertEqual(self.fields(), [("x", "long", "the x"), ("twin", "Twin_A *", "now A")])
+        self.assertEqual(self.detail()["description"], "provenance of VT")
+        self.assertIn("1 field comment(s)", r.err)
+        self.assertIn("dropped", r.err)  # getSize is gone, and so is its comment
+
+    def test_a_new_description_wins(self):
+        self.ok("datatype", "edit", *self.f, "--path", "/VT", "--definition", self.VT, "--description", "rewritten")
+        self.assertEqual(self.detail()["description"], "rewritten")
+
+    def test_replace_keeps_them_too(self):
+        r = self.ok("datatype", "replace", *self.f, "--kind", "struct", "--name", "VT", "--definition", self.VT)
+        self.assertEqual(self.fields(), [("getSize", "CDrawable_GetSize *", "slot 0"),
+                                         ("twin", "Twin_B *", "slot 1"), ("x", "int", "the x")])
+        self.assertEqual(self.detail()["description"], "provenance of VT")
+        self.assertIn("carried over", r.err)
+
+    def test_enum_entry_comments_survive_a_definition(self):
+        self.ok("datatype", "create", *self.f, "--kind", "enum", "--name", "Kind", "--enum-size", "4",
+                "--entries", json.dumps([{"name": "A", "value": 1, "comment": "first"}, {"name": "B", "value": 2}]))
+        self.ok("datatype", "edit", *self.f, "--path", "/Kind", "--definition", "enum Kind { A = 1, B = 2, C = 3 };")
+        entries = {e["name"]: e.get("comment") for e in self.detail("/Kind")["entries"]}
+        self.assertEqual(entries, {"A": "first", "B": None, "C": None})

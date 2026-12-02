@@ -254,6 +254,12 @@ public final class ShowDataTypeHandler implements RpcProcedure {
         /** Paths of the nested types that carry a parser-generated name
          *  ({@code _struct_N}, ...); set by the C-definition paths only. */
         public List<String> autoNamed;
+        /** "field: /Type" for each anonymous definition in a C snippet that
+         *  was resolved to an existing type instead of a new generated one. */
+        public List<String> reusedTypes;
+        /** What an edit carried over from the previous version of the type,
+         *  e.g. "description, 3 field comment(s)"; null when nothing. */
+        public String preserved;
 
         /** Record the generated names {@code dt} uses, if any. */
         public ConfirmResponse withAutoNamed(DataType dt) {

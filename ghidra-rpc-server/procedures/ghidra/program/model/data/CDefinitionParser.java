@@ -5,6 +5,7 @@ import ghidra.app.util.cparser.C.ParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -12,15 +13,20 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import ghidra.program.model.data.Array;
+import ghidra.program.model.data.ArrayDataType;
 import ghidra.program.model.data.Composite;
 import ghidra.program.model.data.DataType;
 import ghidra.program.model.data.DataTypeComponent;
 import ghidra.program.model.data.DataTypeManager;
+import ghidra.program.database.data.DataTypeUtilities;
 import ghidra.program.model.data.Enum;
 import ghidra.program.model.data.FunctionDefinition;
 import ghidra.program.model.data.ParameterDefinition;
 import ghidra.program.model.data.Pointer;
+import ghidra.program.model.data.PointerDataType;
+import ghidra.program.model.data.Structure;
 import ghidra.program.model.data.TypeDef;
+import ghidra.program.model.lang.CompilerSpec;
 
 /**
  * Parse a single named C snippet ("{@code struct Foo { int x; };}") into a
@@ -56,6 +62,23 @@ final class CDefinitionParser {
      * one named type.
      */
     static DataType parse(String snippet, DataTypeManager dtm)
+            throws IllegalArgumentException {
+        return parse(snippet, dtm, null, null);
+    }
+
+    /**
+     * As {@link #parse(String, DataTypeManager)}, for a snippet that redefines
+     * {@code previous}. An anonymous function type or nested struct/union of
+     * a field is then resolved to the type that field has now, if it still
+     * fits, instead of to a new generated {@code _func_N}: C text has no way
+     * to name the type of {@code void (*f)(int)}, so re-parsing a type's own
+     * C rendering would otherwise cut every such field loose from its named
+     * type.
+     *
+     * @param previous the type being redefined, or null
+     * @param reused receives "field: /Type" per resolved field; may be null
+     */
+    static DataType parse(String snippet, DataTypeManager dtm, DataType previous, List<String> reused)
             throws IllegalArgumentException {
         if (snippet == null || snippet.trim().isEmpty()) {
             throw new IllegalArgumentException("C definition is empty.");
@@ -95,8 +118,173 @@ final class CDefinitionParser {
             throw new IllegalArgumentException(
                 "C snippet must define a NAMED type (parsed result has no name).");
         }
+        if (parsed instanceof Composite c && !dtm.contains(parsed)) {
+            reuseExistingTypes(c, previous instanceof Composite p ? p : null, dtm, reused);
+        }
         protectExistingTypes(parsed, dtm);
         return parsed;
+    }
+
+    /**
+     * Point each field whose type is a parser-generated anonymous type at an
+     * existing type that fits: the one the same-named field of
+     * {@code previous} uses, else (function types only) the one named
+     * function definition in the program with that signature, if there is
+     * exactly one.
+     */
+    private static void reuseExistingTypes(Composite parsed, Composite previous, DataTypeManager dtm,
+            List<String> reused) {
+        List<FunctionDefinition> named = null;
+        DataTypeComponent[] comps = parsed.getDefinedComponents();
+        for (DataTypeComponent comp : comps) {
+            DataType base = baseOf(comp.getDataType());
+            if (base == null || dtm.contains(base) || !GENERATED.matcher(base.getName()).matches()) {
+                continue;
+            }
+            DataType match = null;
+            DataTypeComponent old = previous == null ? null : fieldNamed(previous, comp.getFieldName());
+            if (old != null) {
+                DataType oldBase = baseOf(old.getDataType());
+                if (oldBase != null && sameShape(comp.getDataType(), old.getDataType())
+                        && fits(base, oldBase)) {
+                    match = oldBase;
+                }
+            }
+            if (match == null && base instanceof FunctionDefinition f) {
+                if (named == null) {
+                    named = namedFunctionDefinitions(dtm);
+                }
+                match = onlyMatch(f, named);
+            }
+            if (match == null) {
+                continue;
+            }
+            DataType replacement = rewrap(comp.getDataType(), match, dtm);
+            int ordinal = comp.getOrdinal();
+            String name = comp.getFieldName();
+            String comment = comp.getComment();
+            if (parsed instanceof Structure s) {
+                s.replace(ordinal, replacement, replacement.getLength(), name, comment);
+            } else {
+                parsed.delete(ordinal);
+                parsed.insert(ordinal, replacement, replacement.getLength(), name, comment);
+            }
+            if (reused != null) {
+                reused.add((name == null ? "#" + ordinal : name) + ": " + match.getPathName());
+            }
+        }
+    }
+
+    private static DataTypeComponent fieldNamed(Composite c, String name) {
+        if (name == null) {
+            return null;
+        }
+        for (DataTypeComponent comp : c.getDefinedComponents()) {
+            if (name.equals(comp.getFieldName())) {
+                return comp;
+            }
+        }
+        return null;
+    }
+
+    /** The type under any pointers and arrays; null for the generic pointer. */
+    private static DataType baseOf(DataType t) {
+        while (t instanceof Pointer || t instanceof Array) {
+            t = t instanceof Pointer p ? p.getDataType() : ((Array) t).getDataType();
+        }
+        return t;
+    }
+
+    /** Same chain of pointers and arrays (with equal element counts) around the base type. */
+    private static boolean sameShape(DataType a, DataType b) {
+        while (true) {
+            if (a instanceof Pointer pa && b instanceof Pointer pb) {
+                a = pa.getDataType();
+                b = pb.getDataType();
+            } else if (a instanceof Array aa && b instanceof Array ab) {
+                if (aa.getNumElements() != ab.getNumElements()) {
+                    return false;
+                }
+                a = aa.getDataType();
+                b = ab.getDataType();
+            } else {
+                return !(a instanceof Pointer || a instanceof Array || b instanceof Pointer
+                    || b instanceof Array) && a != null && b != null;
+            }
+        }
+    }
+
+    /** Rebuild the pointers and arrays of {@code shape} around {@code base}. */
+    private static DataType rewrap(DataType shape, DataType base, DataTypeManager dtm) {
+        if (shape instanceof Pointer p) {
+            return new PointerDataType(rewrap(p.getDataType(), base, dtm),
+                p.hasLanguageDependantLength() ? -1 : p.getLength(), dtm);
+        }
+        if (shape instanceof Array a) {
+            DataType element = rewrap(a.getDataType(), base, dtm);
+            return new ArrayDataType(element, a.getNumElements(), element.getLength(), dtm);
+        }
+        return base;
+    }
+
+    /** Whether the existing type {@code candidate} can stand in for the freshly parsed {@code parsed}. */
+    private static boolean fits(DataType parsed, DataType candidate) {
+        if (parsed instanceof FunctionDefinition f) {
+            return candidate instanceof FunctionDefinition g && sameSignature(f, g);
+        }
+        return candidate.isEquivalent(parsed);
+    }
+
+    /**
+     * Return type, parameter types and varargs agree. Parameter names, the
+     * comment and "no return" cannot be written in a C declarator and are
+     * not compared; the calling convention only when the snippet gives one.
+     */
+    private static boolean sameSignature(FunctionDefinition parsed, FunctionDefinition existing) {
+        ParameterDefinition[] a = parsed.getArguments();
+        ParameterDefinition[] b = existing.getArguments();
+        if (a.length != b.length || parsed.hasVarArgs() != existing.hasVarArgs()
+                || !DataTypeUtilities.isSameOrEquivalentDataType(parsed.getReturnType(),
+                    existing.getReturnType())) {
+            return false;
+        }
+        String convention = parsed.getCallingConventionName();
+        if (convention != null && !convention.isEmpty()
+                && !CompilerSpec.CALLING_CONVENTION_unknown.equals(convention)
+                && !convention.equals(existing.getCallingConventionName())) {
+            return false;
+        }
+        for (int i = 0; i < a.length; i++) {
+            if (!DataTypeUtilities.isSameOrEquivalentDataType(a[i].getDataType(), b[i].getDataType())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<FunctionDefinition> namedFunctionDefinitions(DataTypeManager dtm) {
+        List<FunctionDefinition> out = new ArrayList<>();
+        Iterator<FunctionDefinition> it = dtm.getAllFunctionDefinitions();
+        while (it.hasNext()) {
+            FunctionDefinition f = it.next();
+            if (!GENERATED.matcher(f.getName()).matches()) {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
+    private static FunctionDefinition onlyMatch(FunctionDefinition parsed, List<FunctionDefinition> named) {
+        FunctionDefinition found = null;
+        for (FunctionDefinition f : named) {
+            if (sameSignature(parsed, f)) {
+                if (found != null) {
+                    return null;
+                }
+                found = f;
+            }
+        }
+        return found;
     }
 
     /** The names CParser generates for anonymous nested types. */

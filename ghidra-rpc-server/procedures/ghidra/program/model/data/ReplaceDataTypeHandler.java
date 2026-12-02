@@ -117,6 +117,8 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
         // the same name and path.
         DataType existingTarget = dtm.getDataType(cp, name);
         EmbeddedTypes before = EmbeddedTypes.of(existingTarget);
+        Annotations prose = Annotations.of(existingTarget);
+        java.util.List<String> reused = new java.util.ArrayList<>();
         boolean builtIn = existingTarget != null && DataTypeOps.isBuiltIn(ctx, existingTarget);
         if (!builtIn && cp.isRoot()) {
             builtIn = ghidra.program.model.data.BuiltInDataTypeManager.getDataTypeManager()
@@ -135,7 +137,7 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
         if (defn != null && !defn.isEmpty()) {
             DataType parsed;
             try {
-                parsed = CDefinitionParser.parse(defn, dtm);
+                parsed = CDefinitionParser.parse(defn, dtm, existingTarget, reused);
             } catch (IllegalArgumentException e) {
                 return RpcResponse.error(e.getMessage());
             }
@@ -180,8 +182,11 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
                 return RpcResponse.error("addDataType returned null for '"
                     + parsed.getName() + "'.");
             }
-            return EmbeddedTypes.warn(new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced")
-                .withAutoNamed(result[0]), before, result[0]);
+            ShowDataTypeHandler.ConfirmResponse confirm =
+                new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced").withAutoNamed(result[0]);
+            confirm.reusedTypes = reused.isEmpty() ? null : reused;
+            return Annotations.apply(EmbeddedTypes.warn(confirm, before, result[0]), prose, result[0],
+                true, ctx);
         }
 
         // Explicit-JSON path. Build the type piece-by-piece and add it.
@@ -229,8 +234,9 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
         if (result[0] == null) {
             return RpcResponse.error("addDataType returned null for '" + name + "'.");
         }
-        return EmbeddedTypes.warn(
-            new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced"), before, result[0]);
+        return Annotations.apply(EmbeddedTypes.warn(
+            new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced"), before, result[0]),
+            prose, result[0], true, ctx);
     }
 
     private DataType createStruct(JsonObject req, String name, CategoryPath cp,

@@ -42,10 +42,27 @@ public final class EditDataTypeHandler implements RpcProcedure {
     public RpcResponse execute(JsonObject req, RpcContext ctx) throws Exception {
         DataType target = DataTypeOps.requireDataTypeByPath(ctx, RpcContext.reqStr(req, "path"));
         EmbeddedTypes before = EmbeddedTypes.of(target);
-        return EmbeddedTypes.warn(edit(req, ctx, target), before, target);
+        Annotations prose = Annotations.of(target);
+        List<String> reused = new ArrayList<>();
+        RpcResponse resp = EmbeddedTypes.warn(edit(req, ctx, target, reused), before, target);
+        if (resp instanceof ShowDataTypeHandler.ConfirmResponse confirm && !reused.isEmpty()) {
+            confirm.reusedTypes = reused;
+        }
+        boolean ownDescription = req.has("description") && !req.get("description").isJsonNull();
+        if (ownDescription && resp != null && resp.success && !target.isDeleted()
+                && target instanceof Composite) {
+            // The description is set before the body is replaced, and a
+            // parsed C definition replaces it with nothing: set it again.
+            String wanted = req.get("description").getAsString();
+            if (!wanted.equals(target.getDescription())) {
+                ctx.runWrite("EditDataType", () -> target.setDescription(wanted));
+            }
+        }
+        return Annotations.apply(resp, prose, target, !ownDescription, ctx);
     }
 
-    private RpcResponse edit(JsonObject req, RpcContext ctx, DataType target) throws Exception {
+    private RpcResponse edit(JsonObject req, RpcContext ctx, DataType target, List<String> reused)
+            throws Exception {
         if (DataTypeOps.isBuiltIn(ctx, target)) {
             return RpcResponse.error("Cannot edit built-in type '" + target.getName() + "'.");
         }
@@ -89,7 +106,7 @@ public final class EditDataTypeHandler implements RpcProcedure {
             DataType parsed;
             try {
                 parsed = CDefinitionParser.parse(defn,
-                    ctx.program().getDataTypeManager());
+                    ctx.program().getDataTypeManager(), target, reused);
             } catch (IllegalArgumentException e) {
                 return RpcResponse.error(e.getMessage());
             }
