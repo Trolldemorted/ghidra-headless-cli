@@ -614,40 +614,101 @@ public final class DataTypeOps {
         return arc.getSourceArchiveID().equals(builtInArc.getSourceArchiveID());
     }
 
-    /** Convert a gson array of {name, type} objects to a List of (name, type) pairs. */
+    /**
+     * Convert a gson array of field objects to a list of fields.
+     *
+     * <p>Keys: {@code type} (required), {@code name}, {@code count} (makes
+     * the field an array of {@code count} elements of {@code type}) and
+     * {@code comment}. Any other key is an error: a key that is read and
+     * dropped changes the layout of the type without anyone noticing.
+     */
     static List<FieldPair> fieldList(JsonArray arr) {
         List<FieldPair> out = new ArrayList<>();
         for (JsonElement el : arr) {
             JsonObject o = el.getAsJsonObject();
-            String name = o.has("name") && !o.get("name").isJsonNull()
-                ? o.get("name").getAsString() : "";
-            String type = o.has("type") && !o.get("type").isJsonNull()
-                ? o.get("type").getAsString() : null;
+            for (String key : o.keySet()) {
+                if ("offset".equals(key) || "size".equals(key)) {
+                    throw new IllegalArgumentException("Field key '" + key + "' cannot be set: fields"
+                        + " are laid out in the order given, and the size follows from the type."
+                        + " Remove the key (it is output of `datatype show --json`), and use padding"
+                        + " fields or `--definition` to control the layout. Field: " + o);
+                }
+                if (!FIELD_KEYS.contains(key)) {
+                    throw new IllegalArgumentException("Unknown field key '" + key + "' in " + o
+                        + ". Accepted keys: type (required), name, count, comment.");
+                }
+            }
+            String name = optString(o, "name");
+            String type = optString(o, "type");
             if (type == null || type.isEmpty()) {
                 throw new IllegalArgumentException("Each field needs a 'type'.");
             }
-            out.add(new FieldPair(name, type));
+            if (o.has("count") && !o.get("count").isJsonNull()) {
+                int count = RpcContext.reqInt(o, "count");
+                if (count < 1) {
+                    throw new IllegalArgumentException("Field 'count' must be at least 1 (got "
+                        + count + ") in " + o + ".");
+                }
+                if (type.trim().endsWith("]")) {
+                    throw new IllegalArgumentException("Field has both an array type '" + type
+                        + "' and 'count': give the element count once, either as"
+                        + " \"type\":\"T[N]\" or as \"type\":\"T\",\"count\":N.");
+                }
+                type = type.trim() + "[" + count + "]";
+            }
+            out.add(new FieldPair(name == null ? "" : name, type, optString(o, "comment")));
         }
         return out;
     }
 
-    /** (name, value) pair for enum entries. */
-    static final class EnumEntry {
-        final String name;
-        final long value;
-        EnumEntry(String name, long value) {
-            this.name = name;
-            this.value = value;
+    private static final java.util.Set<String> FIELD_KEYS =
+        java.util.Set.of("name", "type", "count", "comment");
+
+    private static final java.util.Set<String> ENTRY_KEYS =
+        java.util.Set.of("name", "value", "comment");
+
+    /** A function-definition parameter object takes {@code name} and {@code type} only. */
+    static void requireParameterKeys(JsonObject o) {
+        for (String key : o.keySet()) {
+            if (!"name".equals(key) && !"type".equals(key)) {
+                throw new IllegalArgumentException("Unknown parameter key '" + key + "' in " + o
+                    + ". Accepted keys: type (required), name.");
+            }
         }
     }
 
+    private static String optString(JsonObject o, String key) {
+        return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : null;
+    }
+
+    /** (name, value, comment) of an enum entry. */
+    static final class EnumEntry {
+        final String name;
+        final long value;
+        final String comment;
+        EnumEntry(String name, long value, String comment) {
+            this.name = name;
+            this.value = value;
+            this.comment = comment;
+        }
+    }
+
+    /** Keys: {@code name} and {@code value} (required), {@code comment}; any other key is an error. */
     static List<EnumEntry> enumEntries(JsonArray arr) {
         List<EnumEntry> out = new ArrayList<>();
         for (JsonElement el : arr) {
             JsonObject o = el.getAsJsonObject();
-            String name = o.get("name").getAsString();
-            long val = o.get("value").getAsLong();
-            out.add(new EnumEntry(name, val));
+            for (String key : o.keySet()) {
+                if (!ENTRY_KEYS.contains(key)) {
+                    throw new IllegalArgumentException("Unknown enum entry key '" + key + "' in " + o
+                        + ". Accepted keys: name, value (both required), comment.");
+                }
+            }
+            if (optString(o, "name") == null || !o.has("value") || o.get("value").isJsonNull()) {
+                throw new IllegalArgumentException("Each enum entry needs 'name' and 'value': " + o);
+            }
+            out.add(new EnumEntry(o.get("name").getAsString(), o.get("value").getAsLong(),
+                optString(o, "comment")));
         }
         return out;
     }
@@ -828,9 +889,11 @@ public final class DataTypeOps {
     static final class FieldPair {
         final String name;
         final String type;
-        FieldPair(String name, String type) {
+        final String comment;
+        FieldPair(String name, String type, String comment) {
             this.name = name;
             this.type = type;
+            this.comment = comment;
         }
     }
 }

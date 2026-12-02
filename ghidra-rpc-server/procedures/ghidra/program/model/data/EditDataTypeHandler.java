@@ -283,13 +283,13 @@ public final class EditDataTypeHandler implements RpcProcedure {
             if (req.has("addFields") && req.get("addFields").isJsonArray()) {
                 JsonArray arr = req.getAsJsonArray("addFields");
                 for (DataTypeOps.FieldPair fp : DataTypeOps.fieldList(arr)) {
-                    c.add(ctx.requireDataType(fp.type), fp.name, null);
+                    c.add(ctx.requireDataType(fp.type), fp.name, fp.comment);
                 }
             }
         } else if (dt instanceof Enum) {
             if (req.has("addEntries") && req.get("addEntries").isJsonArray()) {
                 for (DataTypeOps.EnumEntry ee : DataTypeOps.enumEntries(req.getAsJsonArray("addEntries"))) {
-                    ((Enum) dt).add(ee.name, ee.value);
+                    ((Enum) dt).add(ee.name, ee.value, ee.comment);
                 }
             }
         } else if (dt instanceof TypeDef) {
@@ -342,6 +342,7 @@ public final class EditDataTypeHandler implements RpcProcedure {
                         "Each parameter must be a {name, type} object.");
                 }
                 JsonObject p = element.getAsJsonObject();
+                DataTypeOps.requireParameterKeys(p);
                 String name = (p.has("name") && !p.get("name").isJsonNull())
                     ? p.get("name").getAsString()
                     : "";

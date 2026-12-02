@@ -155,6 +155,10 @@ pub enum Cmd {
         #[arg(long)]
         definition: Option<String>,
         /// Fields as a JSON array (struct/union): [{"name":"x","type":"int"}]
+        ///
+        /// Keys per field: `type` (required), `name`, `count` (an array of
+        /// that many elements; the same as "type":"T[N]") and `comment`.
+        /// Any other key is an error. Fields are laid out in the order given.
         #[arg(long)]
         fields: Option<String>,
         /// Entries as a JSON array (enum): [{"name":"RED","value":0}]
@@ -245,6 +249,10 @@ pub enum Cmd {
         #[arg(long)]
         definition: Option<String>,
         /// Fields as a JSON array (struct/union): [{"name":"x","type":"int"}]
+        ///
+        /// Keys per field: `type` (required), `name`, `count` (an array of
+        /// that many elements; the same as "type":"T[N]") and `comment`.
+        /// Any other key is an error. Fields are laid out in the order given.
         #[arg(long)]
         fields: Option<String>,
         /// Entries as a JSON array (enum): [{"name":"RED","value":0}]
@@ -331,7 +339,12 @@ pub enum Cmd {
         /// rejected client-side.
         #[arg(long)]
         definition: Option<String>,
-        /// Fields to append (JSON array, struct/union)
+        /// Fields to append (JSON array, struct/union):
+        /// [{"name":"x","type":"int"}]
+        ///
+        /// Keys per field: `type` (required), `name`, `count` (an array of
+        /// that many elements; the same as "type":"T[N]") and `comment`.
+        /// Any other key is an error.
         #[arg(long)]
         add_fields: Option<String>,
         /// Entries to append (JSON array, enum)

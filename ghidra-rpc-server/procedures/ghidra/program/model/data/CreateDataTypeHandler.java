@@ -152,7 +152,7 @@ public final class CreateDataTypeHandler implements RpcProcedure {
         StructureDataType s = new StructureDataType(cp, name, size, dtm);
         if (req.has("fields") && req.get("fields").isJsonArray()) {
             for (DataTypeOps.FieldPair fp : DataTypeOps.fieldList(req.getAsJsonArray("fields"))) {
-                s.add(ctx.requireDataType(fp.type), fp.name, null);
+                s.add(ctx.requireDataType(fp.type), fp.name, fp.comment);
             }
         }
         return s;
@@ -163,7 +163,7 @@ public final class CreateDataTypeHandler implements RpcProcedure {
         UnionDataType u = new UnionDataType(cp, name, dtm);
         if (req.has("fields") && req.get("fields").isJsonArray()) {
             for (DataTypeOps.FieldPair fp : DataTypeOps.fieldList(req.getAsJsonArray("fields"))) {
-                u.add(ctx.requireDataType(fp.type), fp.name, null);
+                u.add(ctx.requireDataType(fp.type), fp.name, fp.comment);
             }
         }
         return u;
@@ -175,7 +175,7 @@ public final class CreateDataTypeHandler implements RpcProcedure {
         EnumDataType e = new EnumDataType(cp, name, size);
         if (req.has("entries") && req.get("entries").isJsonArray()) {
             for (DataTypeOps.EnumEntry ee : DataTypeOps.enumEntries(req.getAsJsonArray("entries"))) {
-                e.add(ee.name, ee.value);
+                e.add(ee.name, ee.value, ee.comment);
             }
         }
         return e;
@@ -234,6 +234,7 @@ public final class CreateDataTypeHandler implements RpcProcedure {
                         "Each parameter must be a {name, type} object.");
                 }
                 JsonObject p = element.getAsJsonObject();
+                DataTypeOps.requireParameterKeys(p);
                 String pname = (p.has("name") && !p.get("name").isJsonNull())
                     ? p.get("name").getAsString()
                     : "";

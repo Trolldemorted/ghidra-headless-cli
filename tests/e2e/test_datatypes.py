@@ -325,3 +325,67 @@ class AnonymousNestedTypes(E2ETest):
         # Referring to it without a body is fine.
         self.ok("datatype", "edit", *self.f, "--path", "/A", "--definition", "struct A { struct Inner in; };")
         self.assertEqual(self.size("/A"), 8)
+
+
+class FieldPayloadKeys(E2ETest):
+    """JSON field payloads: `count` makes an array, and no key is read and dropped."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program)
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Probe",
+                "--definition", "struct Probe { byte pad[8]; uint v; };")
+
+    def detail(self, path="/Probe"):
+        return json.loads(self.ok("datatype", "show", *self.f, "--path", path, "--json").out)
+
+    def fields(self, path="/Probe"):
+        return [(f["name"], f["type"], f["offset"]) for f in self.detail(path)["detail"]["fields"]]
+
+    def test_count_makes_an_array_field(self):
+        r = self.ok("datatype", "edit", *self.f, "--path", "/Probe", "--replace-fields", "--add-fields",
+                    json.dumps([{"name": "arr", "type": "byte", "count": 16}, {"name": "x", "type": "uint"}]))
+        self.assertIn("size 0x14", r.text)
+        self.assertEqual(self.fields(), [("arr", "byte[16]", 0), ("x", "uint", 16)])
+
+    def test_count_works_on_create_and_replace_too(self):
+        payload = json.dumps([{"name": "a", "type": "uint", "count": 3}])
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "C1", "--fields", payload)
+        self.ok("datatype", "replace", *self.f, "--path", "/Probe", "--kind", "union", "--fields", payload)
+        self.assertEqual(self.fields("/C1"), [("a", "uint[3]", 0)])
+        self.assertEqual(self.fields(), [("a", "uint[3]", 0)])
+
+    def test_a_bad_count_is_refused_and_nothing_changes(self):
+        before = self.fields()
+        for field, text in (({"type": "byte", "count": 0}, "at least 1"),
+                            ({"type": "byte", "count": "many"}, "count"),
+                            ({"type": "byte[4]", "count": 4}, "both an array type")):
+            self.fails("datatype", "edit", *self.f, "--path", "/Probe", "--replace-fields",
+                       "--add-fields", json.dumps([dict(field, name="arr")]), mentions=text)
+        self.assertEqual(self.fields(), before)
+
+    def test_unknown_keys_are_refused_and_nothing_changes(self):
+        before = self.fields()
+        self.fails("datatype", "edit", *self.f, "--path", "/Probe", "--replace-fields", "--add-fields",
+                   json.dumps([{"name": "arr", "type": "byte", "length": 16}]), mentions="Unknown field key 'length'")
+        # Keys that `datatype show --json` prints but that cannot be set.
+        self.fails("datatype", "edit", *self.f, "--path", "/Probe", "--add-fields",
+                   json.dumps([{"name": "late", "type": "byte", "offset": 64}]), mentions="'offset' cannot be set")
+        self.fails("datatype", "create", *self.f, "--kind", "struct", "--name", "C2", "--fields",
+                   json.dumps([{"name": "a", "type": "int", "bits": 3}]), mentions="Unknown field key 'bits'")
+        self.fails("datatype", "create", *self.f, "--kind", "enum", "--name", "E2", "--enum-size", "4",
+                   "--entries", json.dumps([{"name": "A", "value": 1, "val": 2}]), mentions="Unknown enum entry key")
+        self.fails("datatype", "create", *self.f, "--kind", "funcdef", "--name", "F2", "--return-type", "int",
+                   "--parameters", json.dumps([{"name": "a", "type": "int", "count": 2}]),
+                   mentions="Unknown parameter key")
+        self.assertEqual(self.fields(), before)
+        self.fails("datatype", "show", *self.f, "--path", "/C2")
+
+    def test_comments_are_stored(self):
+        self.ok("datatype", "edit", *self.f, "--path", "/Probe", "--add-fields",
+                json.dumps([{"name": "tail", "type": "byte", "comment": "last one"}]))
+        tail = self.detail()["detail"]["fields"][-1]
+        self.assertEqual((tail["name"], tail["comment"]), ("tail", "last one"))
+        self.ok("datatype", "create", *self.f, "--kind", "enum", "--name", "E3", "--enum-size", "4",
+                "--entries", json.dumps([{"name": "A", "value": 1, "comment": "first"}]))
+        self.assertEqual(self.detail("/E3")["detail"]["entries"][0]["comment"], "first")
