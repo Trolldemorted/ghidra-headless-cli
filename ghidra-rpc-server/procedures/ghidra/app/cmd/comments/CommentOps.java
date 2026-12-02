@@ -107,10 +107,24 @@ final class CommentOps {
      * that made a later append start with the separator and pushed a new
      * repository version for a no-op clear.
      */
-    static RpcResponse set(Address addr, Type type, String rawText, RpcContext ctx) throws Exception {
+    static RpcResponse set(Address addr, Type type, String rawText, boolean replace, RpcContext ctx)
+            throws Exception {
         final String text = (rawText == null || rawText.isEmpty()) ? null : rawText;
         Target t = resolve(addr, type, ctx);
         String previous = t.current();
+        // An existing comment is somebody's work and there is no undo:
+        // overwriting it has to be asked for.
+        boolean hasPrevious = previous != null && !previous.isEmpty();
+        if (hasPrevious && !replace && !previous.equals(text)) {
+            String verb = type.name().toLowerCase();
+            return RpcResponse.error("A " + t.type.name() + " comment already exists at " + t.addr
+                + " (" + lines(previous) + " line(s), " + previous.length() + " characters). `set` would"
+                + " replace it with " + (text == null ? "nothing" : lines(text) + " line(s)")
+                + "; nothing was changed. To add to it: `comment " + verb + " append`. To overwrite"
+                + " it: `comment " + verb + " set --replace`"
+                + (text == null ? " or `comment " + verb + " clear`" : "")
+                + ". Read it first with `comment " + verb + " get`.");
+        }
         RpcResponse r = ctx.applyCommand(new SetCommentCmd(t.addr, t.type.cuType, text));
         if (!r.success) return r;
         return t.response(previous);
@@ -127,9 +141,13 @@ final class CommentOps {
         return t.response(previous);
     }
 
+    private static int lines(String text) {
+        return text.split("\n", -1).length;
+    }
+
     /** Clear (remove) the comment at the address. */
     static RpcResponse clear(Address addr, Type type, RpcContext ctx) throws Exception {
-        return set(addr, type, null, ctx);
+        return set(addr, type, null, true, ctx);
     }
 
     private static CodeUnit requireCodeUnit(Address addr, RpcContext ctx) {

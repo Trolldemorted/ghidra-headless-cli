@@ -32,7 +32,7 @@ class Comments(E2ETest):
         self.ok("comment", "eol", "append", *f, "--text", "x")
         self.assertEqual(self.get("eol", addr), "x")
         # Set without text clears as well.
-        self.ok("comment", "eol", "set", *f)
+        self.ok("comment", "eol", "set", *f, "--replace")
         self.ok("comment", "eol", "append", *f, "--text", "y")
         self.assertEqual(self.get("eol", addr), "y")
 
@@ -72,3 +72,57 @@ class Comments(E2ETest):
     def test_decompiler_comment_outside_a_function_is_an_error(self):
         self.fails("comment", "decompiler", "set", "--file", self.program, "--address", hx(SYM["g_blob"]),
                    "--text", "x", mentions="No function contains")
+
+
+class SetDoesNotOverwrite(E2ETest):
+    """`comment <kind> set` on an existing comment needs --replace; there is no undo."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True)
+        self.f = ("--file", self.program, "--address", hx(SYM["twice"]))
+
+    def get(self, kind):
+        return self.ok("comment", kind, "get", *self.f).out.rstrip("\n")
+
+    def test_set_refuses_to_replace_and_changes_nothing(self):
+        old = "line one\nline two\nline three"
+        for kind in ("plate", "eol", "pre", "post", "repeatable"):
+            self.ok("comment", kind, "set", *self.f, "--text", old)
+            r = self.fails("comment", kind, "set", *self.f, "--text", "new section",
+                           mentions="already exists")
+            self.assertIn("3 line(s)", r.text)
+            self.assertIn("comment %s append" % kind, r.text)
+            self.assertIn("comment %s set --replace" % kind, r.text)
+            self.assertEqual(r.out, "")
+            self.assertEqual(self.get(kind), old)
+
+    def test_replace_overwrites_and_logs_what_was_there(self):
+        self.ok("comment", "plate", "set", *self.f, "--text", "old a\nold b")
+        r = self.ok("comment", "plate", "set", *self.f, "--text", "new", "--replace")
+        self.assertIn("previous (2 line(s)) -> now 1 line(s)", r.err)
+        self.assertIn("old a", r.err)
+        self.assertEqual(self.get("plate"), "new")
+
+    def test_append_and_clear_need_no_flag(self):
+        self.ok("comment", "plate", "set", *self.f, "--text", "old")
+        self.ok("comment", "plate", "append", *self.f, "--text", "added")
+        self.assertEqual(self.get("plate"), "old\nadded")
+        self.ok("comment", "plate", "clear", *self.f)
+        self.assertEqual(self.get("plate"), "")
+        # Nothing there any more: a plain set works again.
+        self.ok("comment", "plate", "set", *self.f, "--text", "fresh")
+
+    def test_the_same_text_again_is_not_a_conflict(self):
+        self.ok("comment", "plate", "set", *self.f, "--text", "same")
+        self.ok("comment", "plate", "set", *self.f, "--text", "same")
+
+    def test_set_without_text_does_not_clear_an_existing_comment(self):
+        self.ok("comment", "eol", "set", *self.f, "--text", "keep me")
+        self.fails("comment", "eol", "set", *self.f, mentions="comment eol clear")
+        self.assertEqual(self.get("eol"), "keep me")
+
+    def test_the_decompiler_route_is_protected_too(self):
+        self.ok("comment", "plate", "set", *self.f, "--text", "banner")
+        r = self.fails("comment", "decompiler", "set", *self.f, "--text", "other", mentions="PLATE comment already")
+        self.assertIn("comment decompiler set --replace", r.text)
+        self.assertEqual(self.get("plate"), "banner")

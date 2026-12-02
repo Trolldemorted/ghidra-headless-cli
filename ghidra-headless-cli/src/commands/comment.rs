@@ -81,15 +81,26 @@ pub enum Op {
         #[arg(long)]
         address: String,
     },
-    /// Set the comment at the address (empty string clears it)
+    /// Set the comment at the address; refuses to overwrite an existing one
+    ///
+    /// If the address already has a comment of this kind with different
+    /// text, nothing is changed and the command fails, naming the size of
+    /// what is there. Add to it with `append`, or pass `--replace` to
+    /// overwrite. There is no undo, and comments are shared with everyone
+    /// working on the file: read with `get` before replacing.
     Set {
         #[arg(long = "file", value_name = "FILE")]
         program: String,
         #[arg(long)]
         address: String,
-        /// Comment text (omit to clear)
+        /// Comment text (omit to clear, which needs --replace if a comment
+        /// exists; or use `clear`)
         #[arg(long)]
         text: Option<String>,
+        /// Overwrite an existing comment [default: false]. The old text is
+        /// logged on stderr as `previous:`.
+        #[arg(long)]
+        replace: bool,
     },
     /// Append text to the existing comment
     Append {
@@ -129,7 +140,15 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             program,
             address,
             text,
-        } => invoke_set(client, &proc_name("Set"), program, address, text.as_deref()),
+            replace,
+        } => invoke_set(
+            client,
+            &proc_name("Set"),
+            program,
+            address,
+            text.as_deref(),
+            *replace,
+        ),
         Op::Append {
             program,
             address,
@@ -166,12 +185,14 @@ fn invoke_set(
     program: &str,
     address: &str,
     text: Option<&str>,
+    replace: bool,
 ) -> Result<(), ()> {
     let response = client.invoke(
         Req::new(procedure)
             .str("file", program)
             .str("address", address)
             .opt_str("text", text.map(str::to_string))
+            .bool("replace", replace)
             .build(),
     )?;
     print_response(procedure, &response, true);
@@ -239,6 +260,15 @@ fn print_response(procedure: &str, response: &Json, show_previous: bool) {
         && let Some(prev) = response.get("previous").and_then(Json::as_str)
         && !prev.is_empty()
     {
+        log::info!(
+            "previous ({} line(s)) -> now {} line(s)",
+            prev.split('\n').count(),
+            if comment.is_empty() {
+                0
+            } else {
+                comment.split('\n').count()
+            }
+        );
         log::info!("previous: {}", prev);
     }
     println!("{}", comment);
