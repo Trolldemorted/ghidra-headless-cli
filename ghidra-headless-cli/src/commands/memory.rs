@@ -22,6 +22,22 @@ pub enum Cmd {
     SetPrimary(SetPrimaryArgs),
     /// List all data labels (substring match)
     ListLabel(ListLabelArgs),
+    /// List defined data items, optionally only those of one data type
+    ///
+    /// Answers "where is this type applied?" from the listing, which is the
+    /// only authority: one data item has exactly one type. One row per item:
+    /// address, type path, length in bytes, label (if any).
+    ///
+    /// With `--type`, an item matches when its type is that type (`direct`),
+    /// a typedef of it (`typedef`) or an array of it (`array`, one row with
+    /// the element count). Pointers to the type do not match; ask for them
+    /// with `--type "X *"`. `--nested` also reports fields and array elements
+    /// of that type inside other data items (`nested`), with the containing
+    /// item's address and the component path.
+    ///
+    /// Unlike `list-label`, this does not depend on labels or references: an
+    /// item nobody labelled or referenced is listed too.
+    ListData(ListDataArgs),
     /// Look up symbols by name (substring/regex/case; --address narrows).
     /// Auto-generated DAT_<addr> labels match on the exact name only —
     /// substring queries like `DAT_006c` may miss `DAT_006cbb30`. Use
@@ -160,6 +176,31 @@ pub struct ListLabelArgs {
     /// and are left out unless this is given. There can be very many.
     #[arg(long)]
     pub dynamic: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ListDataArgs {
+    #[arg(long = "file", value_name = "FILE")]
+    pub program: String,
+    /// Only items of this data type: a name, or a path when it starts with
+    /// `/` (`/Cat/X`); a name that exists in several categories is an error
+    /// [default: every defined data item]
+    #[arg(long = "type", value_name = "TYPE")]
+    pub type_name: Option<String>,
+    /// Also search inside structures, unions and arrays of other types
+    /// [default: false]
+    #[arg(long, requires = "type_name")]
+    pub nested: bool,
+    /// Restrict to address range(s), each START[:END] (END exclusive);
+    /// repeatable [default: the whole program]
+    #[arg(long = "address-set", value_name = "START[:END]")]
+    pub address_set: Vec<String>,
+    /// Cap the number of results [default: 0 = unlimited]
+    #[arg(long, default_value_t = 0i64)]
+    pub limit: i64,
+    /// Print the structured response instead of rows
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -320,6 +361,16 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             .int("limit", a.limit)
             .bool("dynamic", a.dynamic)
             .build(),
+        Cmd::ListData(a) => Req::new("ListData")
+            .str("file", a.program.clone())
+            .opt_str("type", a.type_name.clone())
+            .bool("nested", a.nested)
+            .int("limit", a.limit)
+            .opt_json(
+                "addressSet",
+                common::address_set(&a.address_set).map_err(common::log_arg_err)?,
+            )
+            .build(),
         Cmd::LookupLabel(a) => Req::new("LookupLabel")
             .str("file", a.program.clone())
             .str("query", a.query.clone())
@@ -429,6 +480,7 @@ fn print_response(cmd: &Cmd, response: &Json) {
             }
             print_refs(response.get("refs"));
         }
+        Cmd::ListData(a) => print_data(a, response),
         Cmd::LookupLabel(_) => {
             let count = response.get("count").and_then(Json::as_i64).unwrap_or(0);
             log::info!("found {} symbol(s)", count);
@@ -590,5 +642,43 @@ fn print_refs(refs: Option<&Json>) {
             };
             println!("{}", line);
         }
+    }
+}
+
+fn print_data(args: &ListDataArgs, response: &Json) {
+    if args.json {
+        println!("{}", response);
+        return;
+    }
+    let truncated = response.get("truncated").and_then(Json::as_bool) == Some(true);
+    log::info!(
+        "found {} data item(s){}{}",
+        response.get("count").and_then(Json::as_i64).unwrap_or(0),
+        match response.get("type").and_then(Json::as_str) {
+            Some(t) => format!(" of type {}", t),
+            None => String::new(),
+        },
+        if truncated { " (truncated)" } else { "" }
+    );
+    for row in response.get("data").and_then(Json::as_array).unwrap_or(&[]) {
+        let s = |k: &str| row.get(k).and_then(Json::as_str);
+        let mut line = format!(
+            "{}  {}  {}  {}",
+            s("address").unwrap_or("?"),
+            s("type").unwrap_or("?"),
+            row.get("length").and_then(Json::as_i64).unwrap_or(0),
+            s("label").unwrap_or("-"),
+        );
+        match (s("match"), row.get("count").and_then(Json::as_i64)) {
+            (Some("nested"), _) => line.push_str(&format!(
+                "  [nested: {} in {}]",
+                s("component").unwrap_or("?"),
+                s("container").unwrap_or("?")
+            )),
+            (Some(m), Some(n)) => line.push_str(&format!("  [{} of {}]", m, n)),
+            (Some(m), None) if m != "direct" => line.push_str(&format!("  [{}]", m)),
+            _ => {}
+        }
+        println!("{}", line);
     }
 }

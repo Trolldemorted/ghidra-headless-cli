@@ -835,6 +835,7 @@ public class RpcServer extends GhidraScript {
         register("DeleteLabel", new procedures.ghidra.program.model.listing.DeleteLabelHandler());
         register("SetPrimary", new procedures.ghidra.program.model.listing.SetPrimaryLabelHandler());
         register("ListLabels", new procedures.ghidra.program.model.listing.ListLabelsHandler());
+        register("ListData", new procedures.ghidra.program.model.listing.ListDataHandler());
         register("LookupLabel", new procedures.ghidra.program.model.listing.LookupLabelHandler());
         register("GetLabel", new procedures.ghidra.program.model.listing.GetLabelHandler());
         register("ReadBytes", new procedures.ghidra.program.model.listing.ReadBytesHandler());

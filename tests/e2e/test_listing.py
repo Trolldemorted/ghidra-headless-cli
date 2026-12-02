@@ -1,5 +1,6 @@
 """Listing rows, clearing and typing memory, byte dumps."""
 
+import json
 import subprocess
 
 from harness import E2ETest, SYM, hx
@@ -144,3 +145,76 @@ class Bytes(E2ETest):
         program = self.srv.analyzed_program()
         r = self.ok("string", "search", "--file", program, "--query", "fixture")
         self.assertIn("hello fixture string", r.out)
+
+
+class ListData(E2ETest):
+    """`memory list-data`: where a data type is applied, read from the listing."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program)
+        self.undefine(self.program, BLOB, BLOB + 64)
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "P",
+                "--definition", "struct P { int a; int b; };")
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Outer",
+                "--definition", "struct Outer { int x; P p; P arr[2]; };")
+        self.ok("memory", "apply-type", *self.f, "--address", hx(BLOB), "--type", "P")
+        self.ok("memory", "apply-type", *self.f, "--address", hx(BLOB + 8), "--type", "P[2]")
+        self.ok("memory", "apply-type", *self.f, "--address", hx(BLOB + 24), "--type", "Outer")
+
+    def data(self, *args):
+        reply = json.loads(self.ok("memory", "list-data", *self.f, "--json", *args).out)
+        return reply, [(int(r["address"], 16) - BLOB, r.get("match"), r.get("count")) for r in reply["data"]]
+
+    def test_lists_the_items_of_one_type(self):
+        reply, rows = self.data("--type", "P")
+        self.assertEqual(rows, [(0, "direct", None), (8, "array", 2)])
+        self.assertEqual((reply["type"], reply["count"], reply["truncated"]), ("/P", 2, False))
+        first, second = reply["data"]
+        self.assertEqual((first["type"], first["length"], first["label"]), ("/P", 8, "g_blob"))
+        # Nothing labels or references g_blob+8; the item is listed all the same.
+        self.assertEqual((second["type"], second["length"]), ("/P[2]", 16))
+        self.assertNotIn("label", second)
+
+    def test_nested_reports_fields_and_arrays_inside_other_items(self):
+        reply, rows = self.data("--type", "P", "--nested")
+        self.assertEqual(rows, [(0, "direct", None), (8, "array", 2), (28, "nested", None), (36, "nested", 2)])
+        inner = reply["data"][2]
+        self.assertEqual(int(inner["container"], 16), BLOB + 24)
+        self.assertTrue(inner["component"].endswith("p"), inner)
+        self.assertEqual(self.data("--type", "Outer")[1], [(24, "direct", None)])
+
+    def test_a_typedef_of_the_type_matches(self):
+        self.ok("datatype", "create", *self.f, "--kind", "typedef", "--name", "PT", "--base", "P")
+        self.undefine(self.program, BLOB, BLOB + 8)
+        self.ok("memory", "apply-type", *self.f, "--address", hx(BLOB), "--type", "PT")
+        self.assertEqual(self.data("--type", "P")[1], [(0, "typedef", None), (8, "array", 2)])
+        self.assertEqual(self.data("--type", "PT")[1], [(0, "direct", None)])
+
+    def test_without_a_type_it_lists_every_item_of_a_range(self):
+        rng = ("--address-set", "%s:%s" % (hx(BLOB), hx(BLOB + 64)))
+        reply, rows = self.data(*rng)
+        self.assertEqual(rows, [(0, None, None), (8, None, None), (24, None, None)])
+        self.assertEqual([r["type"] for r in reply["data"]], ["/P", "/P[2]", "/Outer"])
+        reply, rows = self.data(*rng, "--limit", "2")
+        self.assertEqual((len(rows), reply["truncated"]), (2, True))
+        self.assertEqual(self.data("--type", "P", "--address-set", "%s:%s" % (hx(BLOB + 8), hx(BLOB + 64)))[1],
+                         [(8, "array", 2)])
+
+    def test_text_rows(self):
+        out = self.ok("memory", "list-data", *self.f, "--type", "P", "--nested").out.splitlines()
+        self.assertEqual(out[0], "%08x  /P  8  g_blob" % BLOB)
+        self.assertEqual(out[1], "%08x  /P[2]  16  -  [array of 2]" % (BLOB + 8))
+        self.assertRegex(out[2], r"^%08x  /P  8  -  \[nested: \S*p in %08x\]$" % (BLOB + 28, BLOB + 24))
+
+    def test_a_same_named_type_elsewhere_is_a_different_type(self):
+        self.ok("datatype", "replace", *self.f, "--path", "/other/P", "--kind", "struct",
+                "--fields", json.dumps([{"name": "z", "type": "int"}]))
+        self.fails("memory", "list-data", *self.f, "--type", "P", mentions="ambiguous")
+        self.assertEqual(self.data("--type", "/P")[1], [(0, "direct", None), (8, "array", 2)])
+        self.assertEqual(self.data("--type", "/other/P")[1], [])
+
+    def test_errors_and_no_password(self):
+        self.fails("memory", "list-data", *self.f, "--type", "NoSuchType")
+        self.fails("memory", "list-data", *self.f, "--nested", mentions="--type")
+        self.ok("memory", "list-data", *self.f, "--type", "P", password=None)

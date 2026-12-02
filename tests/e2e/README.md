@@ -80,7 +80,7 @@ and `repo-client/repo-client.log` (second client).
 | `test_shared_repo.py` | versions per write, rollback, failed check-in, purge, delete (incl. after a lost checkout), files removed by another client, lost checkouts, SIGKILL + restart, Ghidra Server outage (exit 70) vs. clean SIGTERM stop |
 | `test_protocol.py` | framing, write/admin password gates, integer and size limits, regex budget |
 | `test_comments.py` | comment kinds; decompiler comments (Plate at entry, Pre elsewhere) |
-| `test_listing.py` | listing rows, `memory undefine` / `apply-type`, byte dumps, closed stdout |
+| `test_listing.py` | listing rows, `memory undefine` / `apply-type`, byte dumps, closed stdout, `memory list-data` |
 | `test_xrefs_callgraph.py` | xref flags, composite matches, call-graph edges and Mermaid output |
 | `test_namespaces.py` | classes, labels in namespaces, class deletion |
 | `test_datatypes.py` | create/edit/delete, built-in protection, fields, referrers, limits |
