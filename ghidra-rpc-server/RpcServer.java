@@ -798,6 +798,8 @@ public class RpcServer extends GhidraScript {
         register("SetVariableDataTypeCmd", new procedures.ghidra.app.cmd.function.SetVariableDataTypeCmdHandler());
         register("RetypeDecompilerVariable", new procedures.ghidra.app.cmd.function.RetypeDecompilerVariableHandler());
         register("RenameDecompilerVariable", new procedures.ghidra.app.cmd.function.RenameDecompilerVariableHandler());
+        register("SplitDecompilerVariable", new procedures.ghidra.app.cmd.function.SplitDecompilerVariableHandler());
+        register("DecompilerVariableGroups", new procedures.ghidra.app.cmd.function.DecompilerVariableGroupsHandler());
         register("SetVariableCommentCmd", new procedures.ghidra.app.cmd.function.SetVariableCommentCmdHandler());
         register("DeleteVariableCmd", new procedures.ghidra.app.cmd.function.DeleteVariableCmdHandler());
         register("AddStackVarCmd", new procedures.ghidra.app.cmd.function.AddStackVarCmdHandler());

@@ -5,7 +5,7 @@ use clap::ValueEnum;
 
 use crate::client::Client;
 use crate::common::Source;
-use crate::json::Req;
+use crate::json::{Json, Req};
 
 /// Whether `variable add-stack` should create a parameter (the
 /// historical Ghidra default when the offset is non-negative) or a
@@ -147,6 +147,73 @@ pub enum Cmd {
         /// Symbol source type [default: user-defined]
         #[arg(long, value_enum)]
         source: Option<Source>,
+    },
+    /// Split one value out of a merged decompiler LOCAL as a new variable
+    /// (not parameters)
+    ///
+    /// The GUI Decompiler's "Split Out As New Variable". The decompiler
+    /// sometimes shows unrelated values as ONE variable because they share
+    /// a stack slot or register (a loop counter that reuses the slot of a
+    /// temporary, say). This gives one of those values its own name; the
+    /// rest keep the old one. The split is stored and persists across
+    /// decompiles.
+    ///
+    /// The value is chosen by `--at`: an instruction address where it is
+    /// written (or, if no value is written there, read). `function variable
+    /// merged-values` lists the choices. The new variable's type is locked
+    /// to what the decompiler shows; an undefined type becomes the unsigned
+    /// integer of that size.
+    ///
+    /// After a split the decompiler may renumber its other generated names
+    /// (`iVar2` can become `iVar1`): list again before the next split.
+    ///
+    /// Limits, both Ghidra's: only LOCAL variables can be split (not
+    /// parameters), and only where the decompiler merged values on
+    /// speculation; a variable that is a single value has nothing to split.
+    SplitOut {
+        #[arg(long = "file", value_name = "FILE")]
+        program: String,
+        /// Function entry-point address (hex)
+        #[arg(long)]
+        address: String,
+        /// Decompiler display name of the merged variable (e.g. "iVar1")
+        #[arg(long)]
+        decompiler_name: String,
+        /// Address of an instruction that writes (or reads) the value to
+        /// split out
+        #[arg(long)]
+        at: String,
+        /// Name for the split-out variable
+        #[arg(long)]
+        name: String,
+        /// Symbol source type [default: user-defined]
+        #[arg(long, value_enum)]
+        source: Option<Source>,
+    },
+    /// List decompiler variables that stand for more than one value
+    /// (the ones `split-out` can work on)
+    ///
+    /// Only local variables with values the decompiler merged on speculation
+    /// can be split. Parameters cannot, and neither can a variable that is a
+    /// single value; `--all` lists those too, each with the reason. An empty
+    /// list means nothing in the function can be split.
+    ///
+    /// One block per variable: name, kind, type, storage, whether `split-out`
+    /// can split it (and why not), then one row per value with the addresses
+    /// where it is written and read. Pass one of those addresses to
+    /// `split-out --at`.
+    MergedValues {
+        #[arg(long = "file", value_name = "FILE")]
+        program: String,
+        /// Function entry-point address (hex)
+        #[arg(long)]
+        address: String,
+        /// Also list variables that are a single value [default: false]
+        #[arg(long)]
+        all: bool,
+        /// Print the structured response instead of text
+        #[arg(long)]
+        json: bool,
     },
     /// Rename a decompiler-only local (e.g. `pCVar2`, `iVar1`, `puVar1`)
     ///
@@ -367,6 +434,104 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
                 .opt_str("source", Source::opt(source))
                 .build(),
         ),
+        Cmd::SplitOut {
+            program,
+            address,
+            decompiler_name,
+            at,
+            name,
+            source,
+        } => {
+            let response = client.invoke(
+                Req::new("SplitDecompilerVariable")
+                    .str("file", program)
+                    .str("address", address)
+                    .str("decompilerName", decompiler_name)
+                    .str("at", at)
+                    .str("name", name)
+                    .opt_str("source", Source::opt(source))
+                    .build(),
+            )?;
+            let s = |k: &str| response.get(k).and_then(Json::as_str).unwrap_or("?");
+            println!(
+                "split {} out of {}: {} {}  ({})",
+                s("name"),
+                s("from"),
+                s("type"),
+                s("name"),
+                s("storage")
+            );
+            log::info!(
+                "written at {}; read at {}",
+                join_strs(response.get("writes")),
+                join_strs(response.get("reads"))
+            );
+            log::info!(
+                "the decompiler may have renumbered its other generated names (iVarN, ...); \
+                 run `function variable merged-values` again before the next split"
+            );
+            Ok(())
+        }
+        Cmd::MergedValues {
+            program,
+            address,
+            all,
+            json,
+        } => {
+            let response = client.invoke(
+                Req::new("DecompilerVariableGroups")
+                    .str("file", program)
+                    .str("address", address)
+                    .bool("all", all)
+                    .build(),
+            )?;
+            if json {
+                println!("{}", response);
+                return Ok(());
+            }
+            log::info!(
+                "{} variable(s) in {}",
+                response.get("count").and_then(Json::as_i64).unwrap_or(0),
+                response
+                    .get("function")
+                    .and_then(Json::as_str)
+                    .unwrap_or("?")
+            );
+            if response.get("count").and_then(Json::as_i64) == Some(0) {
+                log::info!(
+                    "nothing to split: no variable here stands for more than one value \
+                     (parameters and single-value variables cannot be split; --all lists them)"
+                );
+            }
+            for v in response
+                .get("variables")
+                .and_then(Json::as_array)
+                .unwrap_or(&[])
+            {
+                let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or("?");
+                let can = match v.get("whyNot").and_then(Json::as_str) {
+                    Some(why) => format!("cannot be split: {}", why),
+                    None => "can be split".to_string(),
+                };
+                println!(
+                    "{}  {}  {}  {}  [{}]",
+                    s("name"),
+                    s("kind"),
+                    s("type"),
+                    s("storage"),
+                    can
+                );
+                for g in v.get("groups").and_then(Json::as_array).unwrap_or(&[]) {
+                    println!(
+                        "  value #{}  written at {}  read at {}",
+                        g.get("group").and_then(Json::as_i64).unwrap_or(-1),
+                        join_strs(g.get("writes")),
+                        join_strs(g.get("reads"))
+                    );
+                }
+            }
+            Ok(())
+        }
         Cmd::SetDecompilerName {
             program,
             address,
@@ -474,5 +639,18 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
                 .str("comment", comment)
                 .build(),
         ),
+    }
+}
+
+/// A JSON array of strings as "a, b, c"; "-" when empty or missing.
+fn join_strs(v: Option<&Json>) -> String {
+    let items: Vec<&str> = v
+        .and_then(Json::as_array)
+        .map(|a| a.iter().filter_map(Json::as_str).collect())
+        .unwrap_or_default();
+    if items.is_empty() {
+        "-".to_string()
+    } else {
+        items.join(", ")
     }
 }

@@ -122,6 +122,79 @@ class DecompilerOnlyVariables(E2ETest):
         self.assertIn("iVar1", r.text)
 
 
+class SplitOutVariable(E2ETest):
+    """`function variable split-out`: one value of a merged decompiler variable gets its own name."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True, fixture=FIXTURE32)
+        self.f = ("--file", self.program)
+        entry = self.ok("function", "find", *self.f, "--query", "caller", "--name").out.split()[0]
+        self.at = ("--address", "0x" + entry)
+        self.var = ("function", "variable")
+
+    def merged(self, *args):
+        out = self.ok(*self.var, "merged-values", *self.f, *self.at, "--json", *args).out
+        return {v["name"]: v for v in json.loads(out)["variables"]}
+
+    def code(self):
+        return self.ok("function", "decompile", *self.f, "--function", "caller").out
+
+    def result_of_one(self):
+        """(variable name, address of the CALL) whose value is the result of one()."""
+        self.assertIn("iVar1 = one(param_1);", self.code())
+        sites = json.loads(self.ok("stack", "call-sites", *self.f, "--function", "caller", "--json").out)["sites"]
+        return "iVar1", "0x" + sites[0]["address"]
+
+    def test_lists_the_values_of_merged_variables_only(self):
+        merged = self.merged()
+        self.assertIn("iVar1", merged)
+        self.assertNotIn("param_1", merged)
+        self.assertTrue(merged["iVar1"]["splittable"])
+        self.assertGreaterEqual(len(merged["iVar1"]["groups"]), 2)
+        everything = self.merged("--all")
+        self.assertEqual((everything["param_1"]["kind"], everything["param_1"]["splittable"]), ("parameter", False))
+        self.assertIn("one value", everything["param_1"]["whyNot"])
+        self.assertIn("cannot split a parameter", everything["param_1"]["whyNot"])
+        # A function with nothing to split says so instead of printing nothing.
+        one = "0x" + self.ok("function", "find", *self.f, "--query", "one", "--name").out.split()[0]
+        r = self.ok(*self.var, "merged-values", *self.f, "--address", one)
+        self.assertEqual(r.out, "")
+        self.assertIn("nothing to split", r.err)
+        self.ok(*self.var, "merged-values", *self.f, *self.at, password=None)
+
+    def test_split_out_names_one_value_and_persists(self):
+        name, call = self.result_of_one()
+        r = self.ok(*self.var, "split-out", *self.f, *self.at, "--decompiler-name", name, "--at", call,
+                    "--name", "first")
+        self.assertRegex(r.out, r"^split first out of iVar1: int first  \(EAX:4\)")
+        self.assertIn("renumbered", r.err)
+        code = self.code()
+        self.assertIn("first = one(param_1);", code)
+        self.assertIn("int first;", code)
+        # The value it was merged with is still there, under a generated name.
+        self.assertRegex(code, r"iVar\d = first \+ iVar\d;")
+        # A later edit and decompile keep the split.
+        self.ok("comment", "plate", "set", *self.f, *self.at, "--text", "x")
+        self.assertIn("first = one(param_1);", self.code())
+
+    def test_refusals_change_nothing(self):
+        name, call = self.result_of_one()
+        before = self.code()
+        split = (*self.var, "split-out", *self.f, *self.at)
+        self.fails(*split, "--decompiler-name", "param_1", "--at", call, "--name", "x", mentions="cannot be split")
+        r = self.fails(*split, "--decompiler-name", name, "--at", self.at[1], "--name", "x",
+                       mentions="No value of 'iVar1' is written or read at")
+        self.assertIn("Values of 'iVar1': #", r.text)
+        self.fails(*split, "--decompiler-name", "nope", "--at", call, "--name", "x",
+                   mentions="Decompiler display names")
+        self.fails(*split, "--decompiler-name", name, "--at", call, "--name", "param_1", mentions="already")
+        self.fails(*split, "--decompiler-name", name, "--at", call, "--name", name, mentions="name of its own")
+        self.fails(*split, "--decompiler-name", name, "--at", "0x8049000", "--name", "x", mentions="is not inside")
+        self.fails(*split, "--decompiler-name", name, "--at", call, "--name", "x", password=None,
+                   mentions="password")
+        self.assertEqual(self.code(), before)
+
+
 class UndefinedCode(E2ETest):
     """Code that nothing has disassembled yet: `function create` and `memory disassemble`."""
 
