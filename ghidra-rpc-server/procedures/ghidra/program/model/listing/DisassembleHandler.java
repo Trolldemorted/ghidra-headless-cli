@@ -18,6 +18,7 @@ import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.listing.Listing;
 import ghidra.program.model.mem.MemoryAccessException;
+import ghidra.program.model.symbol.Symbol;
 
 /**
  * Procedure Disassemble: return the instruction listing of the function at
@@ -62,6 +63,8 @@ public final class DisassembleHandler implements RpcProcedure {
                 insn.getMinAddress().toString(),
                 bytes,
                 insn.getMnemonicString(),
+                operands(insn),
+                label(insn),
                 fmt.getRepresentationString(insn),
                 renderEolComments(insn)));
         }
@@ -140,6 +143,19 @@ public final class DisassembleHandler implements RpcProcedure {
         return out;
     }
 
+    private static List<String> operands(Instruction insn) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < insn.getNumOperands(); i++) {
+            out.add(insn.getDefaultOperandRepresentation(i));
+        }
+        return out;
+    }
+
+    private static String label(Instruction insn) {
+        Symbol s = insn.getPrimarySymbol();
+        return s == null ? null : s.getName();
+    }
+
     private static String toHex(byte[] data) {
         StringBuilder sb = new StringBuilder(data.length * 2);
         for (byte b : data) {
@@ -154,12 +170,18 @@ public final class DisassembleHandler implements RpcProcedure {
         final String address;
         final String bytes;
         final String mnemonic;
+        /** Operands as the processor module prints them, without listing markup. */
+        final List<String> operands;
+        /** Primary label at the instruction, absent when there is none. */
+        final String label;
         final String representation;
         /** EOL column, as the GUI listing renders it; empty when the row has none. */
         final List<String> comments;
 
-        Insn(String address, String bytes, String mnemonic, String representation,
-                List<String> comments) {
+        Insn(String address, String bytes, String mnemonic, List<String> operands, String label,
+                String representation, List<String> comments) {
+            this.operands = operands;
+            this.label = label;
             this.address = address;
             this.bytes = bytes;
             this.mnemonic = mnemonic;

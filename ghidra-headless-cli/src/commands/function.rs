@@ -140,11 +140,22 @@ pub enum Cmd {
     /// through the decompiler, so it cannot return a stale decompile.
     /// Useful for confirming a decompile reflects your edits rather than
     /// a cached one.
+    ///
+    /// The text output is for reading: lines for unset properties are left
+    /// out. Anything that parses the result should use `--json`.
     Show {
         #[arg(long = "file", value_name = "FILE")]
         program: String,
         #[arg(long)]
         address: String,
+        /// Print the structured response instead of text: `name`,
+        /// `entryPoint`, `namespace`, `signature`, `callingConvention`,
+        /// `returnType`, `stackPurge` (a byte count only when
+        /// `stackPurgeKnown` is true), `stackFrameSize`, `hasVarArgs`,
+        /// `noReturn`, `thunk`, and `parameters` (always a list; each with
+        /// `ordinal`, `name`, `dataType`, `dataTypePath`, `storage`, `auto`)
+        #[arg(long)]
+        json: bool,
     },
     /// Rename the function at an address
     ///
@@ -544,14 +555,22 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
                 .str("address", address)
                 .build(),
         ),
-        Cmd::Show { program, address } => {
+        Cmd::Show {
+            program,
+            address,
+            json,
+        } => {
             let response = client.invoke(
                 Req::new("ShowFunction")
                     .str("file", program)
                     .str("address", address)
                     .build(),
             )?;
-            print_show_function(&response);
+            if json {
+                println!("{}", response);
+            } else {
+                print_show_function(&response);
+            }
             Ok(())
         }
         Cmd::SetName {

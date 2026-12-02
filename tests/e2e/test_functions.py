@@ -318,3 +318,56 @@ class ExplicitThis(E2ETest):
         r = self.ok("function", "update", *self.f, *self.at, "--calling-convention", "__thiscall",
                     "--parameter", "a=int")
         self.assertNotIn("WARN", r.err)
+
+
+class MachineReadable(E2ETest):
+    """`--json` on `function show` / `function disassemble`: nothing to parse by column."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.program = cls.srv.fresh_program(analyze=True, fixture=FIXTURE32)
+        cls.f = ("--file", cls.program)
+
+    def entry(self, name):
+        return "0x" + self.ok("function", "find", *self.f, "--query", name, "--name").out.split()[0]
+
+    def test_show_has_every_field_whether_set_or_not(self):
+        shown = json.loads(self.ok("function", "show", *self.f, "--address", self.entry("_start"), "--json").out)
+        for key in ("name", "entryPoint", "namespace", "signature", "callingConvention", "returnType",
+                    "stackPurge", "stackPurgeKnown", "stackFrameSize", "hasVarArgs", "noReturn", "thunk"):
+            self.assertIn(key, shown)
+        self.assertEqual((shown["name"], shown["namespace"], shown["parameters"]), ("_start", "/", []))
+
+    def test_show_parameters(self):
+        entry = self.entry("add3")
+        self.ok("function", "update", *self.f, "--address", entry, "--calling-convention", "__thiscall",
+                "--return-type", "int", "--parameter", "a=int", "--parameter", "b=char *")
+        shown = json.loads(self.ok("function", "show", *self.f, "--address", entry, "--json").out)
+        self.assertEqual([(p["ordinal"], p["name"], p["dataType"], p["dataTypePath"], p["auto"])
+                          for p in shown["parameters"]],
+                         [(0, "this", "void *", "/void *", True), (1, "a", "int", "/int", False),
+                          (2, "b", "char *", "/char *", False)])
+        self.assertEqual((shown["callingConvention"], shown["returnType"]), ("__thiscall", "int"))
+        self.assertIn("add3(", shown["signature"])
+        self.assertTrue(all(p["storage"] for p in shown["parameters"]))
+
+    def test_disassemble_separates_mnemonic_and_operands(self):
+        reply = json.loads(self.ok("function", "disassemble", *self.f, "--function", "caller", "--json").out)
+        ins = reply["instructions"]
+        self.assertEqual((reply["function"], reply["count"]), ("caller", len(ins)))
+        self.assertEqual((ins[0]["mnemonic"], ins[0]["operands"], ins[0]["bytes"], ins[0]["label"]),
+                         ("PUSH", ["ESI"], "56", "caller"))
+        self.assertNotIn("label", ins[1])
+        # A stack operand: plain in `operands`, with the listing's markup in `representation`.
+        load = ins[2]
+        self.assertEqual((load["mnemonic"], load["operands"]), ("MOV", ["ESI", "dword ptr [ESP + 0xc]"]))
+        self.assertIn("Stack[", load["representation"])
+        self.assertEqual(ins[-1]["mnemonic"], "RET")
+        self.assertEqual(ins[-1]["operands"], [])
+        calls = [i["operands"][0] for i in ins if i["mnemonic"] == "CALL"]
+        self.assertEqual(len(calls), 5)
+
+    def test_text_output_is_unchanged(self):
+        first = self.ok("function", "disassemble", *self.f, "--function", "caller").out.splitlines()[0]
+        self.assertRegex(first, r"^[0-9a-f]{8}  56 +PUSH ESI$")

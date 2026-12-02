@@ -17,6 +17,14 @@ pub struct DisassembleArgs {
     /// Include raw instruction bytes [default: true]
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     bytes: bool,
+    /// Print the structured response instead of text. Use this for anything
+    /// that parses the output: each instruction is an object with `address`,
+    /// `bytes`, `mnemonic`, `operands` (a list, as the processor prints them,
+    /// e.g. `byte ptr [ESP + 0x4]`), `representation` (the listing text,
+    /// where stack references read `[ESP + Stack[0x4]]`), `comments` and,
+    /// when the address has one, `label`. The text rows are for reading.
+    #[arg(long)]
+    json: bool,
 }
 
 pub fn run(args: DisassembleArgs, client: &Client) -> Result<(), ()> {
@@ -28,6 +36,10 @@ pub fn run(args: DisassembleArgs, client: &Client) -> Result<(), ()> {
             .build(),
     )?;
 
+    if args.json {
+        println!("{}", response);
+        return Ok(());
+    }
     let name = response
         .get("function")
         .and_then(Json::as_str)
