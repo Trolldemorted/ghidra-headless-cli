@@ -9,6 +9,7 @@ import procedures.RpcResponse;
 import ghidra.app.cmd.function.CreateFunctionCmd;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Function;
+import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.listing.Listing;
 
 import procedures.ghidra.app.cmd.disassemble.DisassembleCommandHandler;
@@ -62,6 +63,10 @@ public final class CreateFunctionCmdHandler implements RpcProcedure {
         if (empty != null) {
             return repair(empty, name, disassembled, ctx);
         }
+        if (entry.isMemoryAddress() && listing.getInstructionAt(entry) == null) {
+            // Ghidra would answer "Unable to create function at ..." and no more.
+            return RpcResponse.error(noInstructionAt(listing, entry));
+        }
         RpcResponse resp = ctx.applyCommand(new CreateFunctionCmd(
             name, entry, null, ctx.sourceType(RpcContext.optStr(req, "source"))));
         if (!resp.success) {
@@ -76,7 +81,21 @@ public final class CreateFunctionCmdHandler implements RpcProcedure {
                 + " with name '" + existing.getName()
                 + "'; rename via SetFunctionNameCmd instead (or omit --name to keep the existing name).");
         }
+        // Last line of defence: Ghidra's command also "succeeds" with a
+        // function that has no instruction at its entry (e.g. an entry in
+        // the middle of an instruction). Failing here rolls the creation back.
+        if (existing != null && !existing.isExternal() && !FunctionCode.hasCode(existing)) {
+            return RpcResponse.error(noInstructionAt(listing, entry));
+        }
         return new CreateFunctionResponse(disassembled, null);
+    }
+
+    private static String noInstructionAt(Listing listing, Address entry) {
+        Instruction around = listing.getInstructionContaining(entry);
+        return "No function was created at " + entry + ": there is no instruction at that address"
+            + (around == null ? "."
+                : "; it is inside the instruction at " + around.getMinAddress() + " (" + around
+                    + "). A function has to start at the first byte of an instruction.");
     }
 
     /**

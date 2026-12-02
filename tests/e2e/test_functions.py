@@ -109,6 +109,21 @@ class UndefinedCode(E2ETest):
         self.assertIn("RET", asm)
         self.assertGreater(len(asm.splitlines()), 3)
 
+    def test_function_create_inside_an_instruction_fails_and_leaves_no_function(self):
+        rows = [r for r in self.listing(self.program, self.end, self.end + 16) if r["kind"] == "instruction"]
+        longer = next(r for r in rows if len(r["bytes"]) > 2)
+        inside = hx(int(longer["address"], 16) + 1)
+        r = self.fails("function", "create", *self.f, "--address", inside, mentions="No function was created")
+        self.assertIn("inside the instruction at " + longer["address"], r.text)
+        self.fails("function", "show", *self.f, "--address", inside)
+
+    def test_the_decompile_miss_points_at_commands_that_decode_bytes(self):
+        r = self.fails("function", "decompile", *self.f, "--function", hx(self.entry), mentions="undefined")
+        self.assertIn("function create", r.text)
+        self.assertIn("memory disassemble --file", r.text)
+        self.assertNotIn("function disassemble", r.text)
+        self.assertNotIn("function rename", r.text)
+
     def test_function_create_on_data_fails_and_leaves_no_function(self):
         blob = hx(SYM["g_blob"])
         self.fails("function", "create", *self.f, "--address", blob, mentions="defined data")

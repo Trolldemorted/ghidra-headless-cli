@@ -3225,18 +3225,23 @@ public class RpcContext {
         sb.append("\n  function create --file /<file> --address ").append(addr);
         if (primaryName != null && primaryName.startsWith("LAB_")) {
             sb.append("\nOptionally rename the entry point after creation:");
-            sb.append("\n  function rename --file /<file> --address ").append(addr)
+            sb.append("\n  function set-name --file /<file> --address ").append(addr)
               .append(" --name <descriptive_name>");
         }
         if (cu == null) {
             sb.append(
                 "\nIf the bytes are unmapped, add a memory block first (memory create), then "
                 + "disassemble, then create the function.");
+        } else if (cu instanceof ghidra.program.model.listing.Data
+                && ((ghidra.program.model.listing.Data) cu).isDefined()) {
+            sb.append("\nThe data item has to go first, or `function create` refuses:");
+            sb.append("\n  memory undefine --file /<file> --address ").append(cu.getMinAddress());
         } else if (!(cu instanceof Instruction)) {
-            // Undefined or Data — needs disassembly first so CreateFunctionCmd
-            // can compute a body.
-            sb.append("\nIf the bytes are not yet instructions, disassemble first:");
-            sb.append("\n  function disassemble --file /<file> --address ").append(addr);
+            // `function disassemble` only LISTS an existing function; it
+            // decodes nothing. `function create` disassembles the entry.
+            sb.append("\n`function create` disassembles the undefined bytes itself. To decode"
+                + " them without creating a function:");
+            sb.append("\n  memory disassemble --file /<file> --address ").append(addr);
         }
         return sb.toString();
     }
