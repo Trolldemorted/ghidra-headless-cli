@@ -371,3 +371,51 @@ class MachineReadable(E2ETest):
     def test_text_output_is_unchanged(self):
         first = self.ok("function", "disassemble", *self.f, "--function", "caller").out.splitlines()[0]
         self.assertRegex(first, r"^[0-9a-f]{8}  56 +PUSH ESI$")
+
+
+class StackPurge(E2ETest):
+    """`function update --stack-purge`, and the warning when the purge contradicts the code."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True, fixture=FIXTURE32)
+        self.f = ("--file", self.program)
+
+    def at(self, name):
+        return ("--address", "0x" + self.ok("function", "find", *self.f, "--query", name, "--name").out.split()[0])
+
+    def shown(self, name):
+        return json.loads(self.ok("function", "show", *self.f, *self.at(name), "--json").out)
+
+    def test_update_sets_the_purge_and_prints_it(self):
+        r = self.ok("function", "update", *self.f, *self.at("std2"), "--calling-convention", "__stdcall",
+                    "--parameter", "a=int", "--parameter", "b=int", "--stack-purge", "8")
+        self.assertIn("stack purge:        8", r.out)
+        self.assertNotIn("WARN", r.err)
+        self.assertEqual((self.shown("std2")["stackPurgeKnown"], self.shown("std2")["stackPurge"]), (True, 8))
+
+    def test_an_unknown_purge_is_reported_with_the_ret_of_the_function(self):
+        at = self.at("std2")  # ends in RET 0x8
+        self.ok("function", "set-purge", *self.f, *at, "--purge", str(0x7fffffff))
+        self.assertFalse(self.shown("std2")["stackPurgeKnown"])
+        self.assertIn("stack purge:        unknown", self.ok("function", "show", *self.f, *at).out)
+        r = self.ok("function", "update", *self.f, *at, "--calling-convention", "__stdcall")
+        self.assertIn("stack purge of std2 is unknown", r.err)
+        self.assertIn("RET 0x8", r.err)
+        self.assertIn("--stack-purge 8", r.err)
+        self.assertIn("stack purge:        unknown", r.out)
+
+    def test_cdecl_on_a_function_that_pops_its_arguments_is_questioned(self):
+        r = self.ok("function", "update", *self.f, *self.at("std2"), "--calling-convention", "__cdecl")
+        self.assertIn("__cdecl means the caller removes the arguments", r.err)
+        self.assertIn("RET 0x8", r.err)
+
+    def test_a_purge_that_contradicts_the_code_is_reported(self):
+        r = self.ok("function", "update", *self.f, *self.at("add3"), "--stack-purge", "12")
+        self.assertIn("stored stack purge is 12, but the function returns with a plain RET", r.err)
+        r = self.ok("function", "update", *self.f, *self.at("add3"), "--stack-purge", "0")
+        self.assertNotIn("WARN", r.err)
+        self.fails("function", "update", *self.f, *self.at("add3"), "--stack-purge=-4")
+
+    def test_a_consistent_function_gets_no_purge_warning(self):
+        r = self.ok("function", "update", *self.f, *self.at("add3"), "--calling-convention", "__cdecl")
+        self.assertNotIn("WARN", r.err)

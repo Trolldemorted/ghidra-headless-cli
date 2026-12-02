@@ -20,11 +20,13 @@ import ghidra.program.model.listing.AutoParameterType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Function.FunctionUpdateType;
 import ghidra.program.model.listing.GhidraClass;
+import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.listing.Parameter;
 import ghidra.program.model.listing.ParameterImpl;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.listing.ReturnParameterImpl;
 import ghidra.program.model.listing.Variable;
+import ghidra.program.model.scalar.Scalar;
 import ghidra.program.model.symbol.Namespace;
 import ghidra.program.model.symbol.SourceType;
 
@@ -93,6 +95,8 @@ public final class UpdateFunctionCommandHandler implements RpcProcedure {
         public String entryPoint;
         public String callingConvention;
         public String returnType;
+        public boolean stackPurgeKnown;
+        public long stackPurge;
         public List<ParamView> parameters;
     }
 
@@ -269,6 +273,11 @@ public final class UpdateFunctionCommandHandler implements RpcProcedure {
             base.warning = thisWarning;
         }
 
+        String purgeNote = applyPurge(req, ctx, f, callingConvention);
+        if (purgeNote != null) {
+            base.warning = base.warning == null ? purgeNote : base.warning + " Also: " + purgeNote;
+        }
+
         UpdateFunctionResponse out = new UpdateFunctionResponse();
         out.success = base.success;
         out.error = base.error;
@@ -278,6 +287,8 @@ public final class UpdateFunctionCommandHandler implements RpcProcedure {
         out.callingConvention = f.getCallingConventionName();
         DataType ret = f.getReturnType();
         out.returnType = (ret == null) ? "void" : ret.getName();
+        out.stackPurgeKnown = f.isStackPurgeSizeValid();
+        out.stackPurge = f.getStackPurgeSize();
         out.parameters = new ArrayList<>();
         for (int i = 0; i < f.getParameterCount(); i++) {
             out.parameters.add(new ParamView(i, f.getParameter(i)));
@@ -337,5 +348,70 @@ public final class UpdateFunctionCommandHandler implements RpcProcedure {
         }
         sb.append(". That moves the function into the class.");
         return sb.toString();
+    }
+
+    /**
+     * Store the optional {@code stackPurge}, then say what is still wrong
+     * with the purge: Ghidra's update command never touches it, so a
+     * signature can read as complete while the purge is unknown.
+     *
+     * @return a warning, or null
+     */
+    private static String applyPurge(JsonObject req, RpcContext ctx, Function f,
+            String requestedConvention) throws Exception {
+        if (req.has("stackPurge") && !req.get("stackPurge").isJsonNull()) {
+            int purge = RpcContext.reqInt(req, "stackPurge");
+            if (purge < 0) {
+                throw new IllegalArgumentException("'stackPurge' must not be negative.");
+            }
+            ctx.runWrite("SetStackPurge", () -> f.setStackPurgeSize(purge));
+        }
+        Integer popped = bytesPoppedOnReturn(ctx.program(), f);
+        // Stay quiet unless the code contradicts what is stored: an unknown
+        // purge on a function with a plain RET changes nothing.
+        String ret = popped == null ? null
+            : popped == 0 ? "a plain RET (it pops no arguments)"
+            : "RET 0x" + Integer.toHexString(popped) + " (it pops " + popped + " bytes of arguments itself)";
+        StringBuilder sb = new StringBuilder();
+        if (!f.isStackPurgeSizeValid()) {
+            if (popped != null && popped > 0) {
+                sb.append("The stack purge of ").append(f.getName()).append(" is unknown; this command"
+                    + " does not derive it. The function returns with ").append(ret)
+                    .append(": pass `--stack-purge ").append(popped).append("`.");
+            }
+        } else if (popped != null && popped != f.getStackPurgeSize()) {
+            sb.append("The stored stack purge is ").append(f.getStackPurgeSize())
+                .append(", but the function returns with ").append(ret).append('.');
+        }
+        if ("__cdecl".equals(requestedConvention) && popped != null && popped > 0) {
+            sb.append(sb.length() > 0 ? " " : "").append("__cdecl means the caller removes the"
+                + " arguments, but this function returns with RET 0x").append(Integer.toHexString(popped))
+                .append("; that is what a __stdcall or __thiscall function does. Check the convention.");
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    /**
+     * The operand of the function's return instructions (x86 {@code RET n}),
+     * 0 for a plain return; null when there is no return, the returns
+     * disagree, or the processor has no such operand.
+     */
+    private static Integer bytesPoppedOnReturn(Program program, Function f) {
+        if (!"x86".equals(program.getLanguage().getProcessor().toString())) {
+            return null;
+        }
+        Integer found = null;
+        for (Instruction ins : program.getListing().getInstructions(f.getBody(), true)) {
+            if (!ins.getFlowType().isTerminal() || !ins.getMnemonicString().startsWith("RET")) {
+                continue;
+            }
+            Scalar n = ins.getNumOperands() > 0 ? ins.getScalar(0) : null;
+            int popped = n == null ? 0 : (int) n.getUnsignedValue();
+            if (found != null && found != popped) {
+                return null;
+            }
+            found = popped;
+        }
+        return found;
     }
 }

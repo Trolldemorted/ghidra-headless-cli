@@ -288,6 +288,16 @@ pub enum Cmd {
         /// Return data type name [default: unchanged]
         #[arg(long)]
         return_type: Option<String>,
+        /// Stack purge: the number of argument bytes the function itself
+        /// removes on return (x86 `RET n`), in bytes [default: unchanged]
+        ///
+        /// Nothing else in this command sets it, and it is not derived from
+        /// the parameter list: `__cdecl` functions purge 0 whatever their
+        /// parameters, `__stdcall` and `__thiscall` purge their stack
+        /// arguments. If it is still unknown after the update, a WARNING
+        /// says so and, on x86, quotes the function's `RET` instruction.
+        #[arg(long, value_name = "BYTES")]
+        stack_purge: Option<i64>,
         /// Parameter as [NAME=]DATATYPE (repeatable) — REPLACES the whole list
         #[arg(long)]
         parameter: Vec<String>,
@@ -316,7 +326,8 @@ pub enum Cmd {
         #[arg(long, value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set)]
         has_var_args: bool,
     },
-    /// Set a function's stack purge size
+    /// Set a function's stack purge size (also `function update
+    /// --stack-purge`; `analysis purge` computes it from the code)
     SetPurge {
         #[arg(long = "file", value_name = "FILE")]
         program: String,
@@ -654,6 +665,7 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
             update_type,
             calling_convention,
             return_type,
+            stack_purge,
             parameter,
             clear_parameters,
             source,
@@ -676,6 +688,7 @@ pub fn run(cmd: Cmd, client: &Client) -> Result<(), ()> {
                     .str("updateType", update_type.wire())
                     .opt_str("callingConvention", calling_convention)
                     .opt_str("returnType", return_type)
+                    .opt_int("stackPurge", stack_purge)
                     .opt_json("parameters", params)
                     .opt_str("source", Source::opt(source))
                     .bool("force", force)
@@ -786,8 +799,12 @@ fn print_show_function(response: &Json) {
     if let Some(rt) = response.get("returnType").and_then(Json::as_str) {
         println!("  return type:        {}", rt);
     }
-    if let Some(p) = response.get("stackPurge").and_then(Json::as_f64) {
-        println!("  stack purge:        {}", p as i64);
+    // Ghidra stores "unknown" as a huge marker value; never print that as
+    // if it were a byte count.
+    if response.get("stackPurgeKnown").and_then(Json::as_bool) == Some(false) {
+        println!("  stack purge:        unknown");
+    } else if let Some(p) = response.get("stackPurge").and_then(Json::as_i64) {
+        println!("  stack purge:        {}", p);
     }
     if let Some(s) = response.get("stackFrameSize").and_then(Json::as_f64) {
         println!("  stack frame size:   {}", s as i64);
