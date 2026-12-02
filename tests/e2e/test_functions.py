@@ -268,3 +268,53 @@ class CallSites(E2ETest):
 
     def test_needs_no_password(self):
         self.ok("stack", "call-sites", "--file", self.program, "--function", "caller", password=None)
+
+
+class ExplicitThis(E2ETest):
+    """`function update --parameter this=X *` on __thiscall: Ghidra drops the entry; say so."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True)
+        self.f = ("--file", self.program)
+        self.at = ("--address", hx(SYM["helper"]))
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Base",
+                "--definition", "struct Base { int v; };")
+
+    def update(self, this_type, *params):
+        return self.ok("function", "update", *self.f, *self.at, "--calling-convention", "__thiscall",
+                       "--parameter", "this=" + this_type, *[x for p in params for x in ("--parameter", p)])
+
+    def test_a_dropped_this_is_reported_with_the_way_out(self):
+        r = self.update("Base *", "a=int")
+        self.assertIn("`this` was NOT retyped: requested 'Base *', stored 'void *'", r.err)
+        self.assertIn("is not in a class", r.err)
+        self.assertIn("namespace create-class --parent / --name Base", r.err)
+        self.assertIn("function set-class-association --address %08x --class /Base" % SYM["helper"], r.err)
+        # The rest of the request landed, and is not reported as shifted by one.
+        self.assertNotIn("disagrees", r.err)
+        self.assertRegex(r.out, r"\[0\] this : void \*")
+        self.assertRegex(r.out, r"\[1\] a : int")
+
+    def test_following_the_advice_types_this_and_silences_the_warning(self):
+        self.ok("namespace", "create-class", *self.f, "--parent", "/", "--name", "Base")
+        r = self.update("Base *", "a=int")
+        self.assertIn("NOT retyped", r.err)
+        self.assertNotIn("create-class", r.err)
+        self.ok("function", "set-class-association", *self.f, *self.at, "--class", "/Base")
+        r = self.update("Base *", "a=int")
+        self.assertNotIn("WARN", r.err)
+        self.assertRegex(r.out, r"\[0\] this : Base \*")
+
+    def test_a_this_that_disagrees_with_the_class_is_reported(self):
+        self.ok("namespace", "create-class", *self.f, "--parent", "/", "--name", "Base")
+        self.ok("function", "set-class-association", *self.f, *self.at, "--class", "/Base")
+        r = self.update("int *", "a=int")
+        self.assertIn("requested 'int *', stored 'Base *'", r.err)
+        self.assertIn("is in class /Base", r.err)
+        self.assertNotIn("set-class-association --address", r.err)
+
+    def test_other_mismatches_are_still_reported_in_the_right_position(self):
+        # Without an explicit `this`, the request is one shorter than the stored list.
+        r = self.ok("function", "update", *self.f, *self.at, "--calling-convention", "__thiscall",
+                    "--parameter", "a=int")
+        self.assertNotIn("WARN", r.err)

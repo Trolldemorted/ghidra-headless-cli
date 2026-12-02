@@ -269,7 +269,9 @@ pub enum Cmd {
         /// doesn't (a DTM struct of the same name is NOT sufficient).
         /// `--parameter "this=..."` will NOT retype the auto-generated `this`
         /// (its storage is locked); the type is derived from the class's
-        /// DTM struct at decompile time.
+        /// DTM struct at decompile time. A `this=` entry whose type is not
+        /// what ends up stored is reported in a WARNING that names the
+        /// `set-class-association` command to run.
         #[arg(long)]
         calling_convention: Option<String>,
         /// Return data type name [default: unchanged]

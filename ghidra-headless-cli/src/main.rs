@@ -141,6 +141,10 @@ enum Command {
     },
     /// Class / namespace lifecycle operations (create-class,
     /// rename-class, delete-class)
+    ///
+    /// To put a function into a class (which is what types the `this` of a
+    /// `__thiscall` function), use `function set-class-association`; to move
+    /// it into any namespace, `function set-namespace`.
     Namespace {
         #[command(subcommand)]
         cmd: commands::namespace::Cmd,

@@ -1,6 +1,7 @@
 package procedures.ghidra.app.cmd.function;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 
 import com.google.gson.JsonArray;
@@ -12,15 +13,19 @@ import procedures.RpcContext;
 import procedures.RpcResponse;
 
 import ghidra.app.cmd.function.UpdateFunctionCommand;
+import ghidra.program.model.data.Composite;
 import ghidra.program.model.data.DataType;
+import ghidra.program.model.data.Pointer;
 import ghidra.program.model.listing.AutoParameterType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Function.FunctionUpdateType;
+import ghidra.program.model.listing.GhidraClass;
 import ghidra.program.model.listing.Parameter;
 import ghidra.program.model.listing.ParameterImpl;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.listing.ReturnParameterImpl;
 import ghidra.program.model.listing.Variable;
+import ghidra.program.model.symbol.Namespace;
 import ghidra.program.model.symbol.SourceType;
 
 /**
@@ -195,6 +200,23 @@ public final class UpdateFunctionCommandHandler implements RpcProcedure {
             }
         }
 
+        // A request may name the auto `this` itself (`this=Foo *`). Ghidra
+        // drops that entry and keeps generating `this` from the function's
+        // class namespace, so the request then lines up with the stored list
+        // one to one, and the type asked for must be checked separately.
+        String thisWarning = null;
+        if (hasParams && storedOffset == 1) {
+            JsonArray reqParams = req.getAsJsonArray("parameters");
+            if (reqParams.size() > 0) {
+                JsonObject p0 = reqParams.get(0).getAsJsonObject();
+                if (Function.THIS_PARAM_NAME.equals(RpcContext.optStr(p0, "name"))) {
+                    storedOffset = 0;
+                    thisWarning = thisNotRetyped(ctx, f,
+                        ctx.requireDataType(RpcContext.reqStr(p0, "dataType")));
+                }
+            }
+        }
+
         StringBuilder diff = new StringBuilder();
         if (callingConvention != null) {
             String actualCc = f.getCallingConventionName();
@@ -235,13 +257,16 @@ public final class UpdateFunctionCommandHandler implements RpcProcedure {
             }
         }
         if (diff.length() > 0) {
-            base.warning = "UpdateFunctionCommand reported success at the Ghidra "
+            thisWarning = thisWarning == null ? "" : thisWarning + " Also: ";
+            base.warning = thisWarning + "UpdateFunctionCommand reported success at the Ghidra "
                 + "layer but the live function object disagrees with the request "
                 + "on at least one field" + diff
                 + ". The edit IS committed and checked in (this is a warning, "
                 + "not an error). The 2026-08-06 #391 incident noted that "
                 + "re-issuing the same command can land the missing parts; verify "
                 + "with `function show --address " + f.getEntryPoint() + "`.";
+        } else if (thisWarning != null) {
+            base.warning = thisWarning;
         }
 
         UpdateFunctionResponse out = new UpdateFunctionResponse();
@@ -258,5 +283,59 @@ public final class UpdateFunctionCommandHandler implements RpcProcedure {
             out.parameters.add(new ParamView(i, f.getParameter(i)));
         }
         return out;
+    }
+
+    /**
+     * Why an explicit {@code this} parameter did not take effect, or null
+     * when the stored auto {@code this} already has the requested type.
+     */
+    private static String thisNotRetyped(RpcContext ctx, Function f, DataType requested) {
+        Parameter stored = f.getParameter(0);
+        DataType actual = stored.getDataType();
+        if (actual != null && actual.isEquivalent(requested)) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("`this` was NOT retyped: requested '").append(requested.getName())
+            .append("', stored '").append(actual == null ? "void" : actual.getName())
+            .append("'. The other parameters were applied. With ")
+            .append(f.getCallingConventionName())
+            .append(" Ghidra generates `this` itself and types it from the function's class"
+                + " namespace; an explicit `this` parameter is dropped. ");
+        Namespace parent = f.getParentNamespace();
+        if (parent instanceof GhidraClass) {
+            sb.append(f.getName()).append(" is in class ").append(NamespaceResolve.slashPath(parent))
+                .append(", so `this` is a pointer to the data type named '").append(parent.getName())
+                .append("'.");
+        } else {
+            sb.append(f.getName()).append(" is not in a class.");
+        }
+        // Only a pointer to a structure or union can be had through a class.
+        DataType pointee = requested instanceof Pointer ? ((Pointer) requested).getDataType() : null;
+        if (!(pointee instanceof Composite)) {
+            return sb.toString();
+        }
+        String target = pointee.getName();
+        List<String> classes = new ArrayList<>();
+        Iterator<GhidraClass> it = ctx.program().getSymbolTable().getClassNamespaces();
+        while (it.hasNext()) {
+            GhidraClass c = it.next();
+            if (c.getName().equals(target)) {
+                classes.add(NamespaceResolve.slashPath(c));
+            }
+        }
+        sb.append(" To type it as '").append(target).append(" *': ");
+        if (classes.isEmpty()) {
+            sb.append("`namespace create-class --parent / --name ").append(target).append("`, then ");
+            classes.add("/" + target);
+        }
+        sb.append("`function set-class-association --address ").append(f.getEntryPoint())
+            .append(" --class ").append(classes.get(0)).append("`");
+        if (classes.size() > 1) {
+            sb.append(" (other classes of that name: ")
+                .append(String.join(", ", classes.subList(1, classes.size()))).append(")");
+        }
+        sb.append(". That moves the function into the class.");
+        return sb.toString();
     }
 }
