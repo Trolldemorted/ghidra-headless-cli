@@ -16,7 +16,6 @@ import ghidra.framework.cmd.Command;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Program;
-import ghidra.program.model.listing.VariableStorage;
 import ghidra.program.model.pcode.HighFunction;
 import ghidra.program.model.pcode.HighSymbol;
 import ghidra.program.model.pcode.LocalSymbolMap;
@@ -194,7 +193,7 @@ public final class SetVariableNameCmdHandler implements RpcProcedure {
                             // storage and the decompiler then uses the
                             // stored name as the display name.
                             decompError = "decompiler display-only name has no backing symbol";
-                            displayOnlyHint = displayOnlyWorkaround(hs.getStorage());
+                            displayOnlyHint = displayOnlyHint(funcEntry, oldName, newName);
                         }
                     }
                 }
@@ -233,80 +232,12 @@ public final class SetVariableNameCmdHandler implements RpcProcedure {
         return RpcResponse.error(msg + diagnosticList(ctx, funcEntry));
     }
 
-    /**
-     * Build a one-line hint explaining how to give a name to a pure
-     * display-only HighSymbol. Returns null if the storage is bad or
-     * unassigned (no actionable hint).
-     *
-     * <p>The two-step workflow for these temps:
-     * <ol>
-     *   <li>Claim the register/storage with a stored variable
-     *       (`function variable add-register` for register temps,
-     *       `add-stack` for stack-only temps).</li>
-     *   <li>Rename the stored variable by its stored name (the C output
-     *       will then show the new name; running
-     *       `analysis decompiler-parameter-id` afterwards makes the
-     *       decompiler commit the stored name as the canonical display
-     *       name for the HighSymbol).</li>
-     * </ol>
-     */
-    private static String displayOnlyWorkaround(VariableStorage storage) {
-        if (storage == null || storage.isBadStorage()
-            || storage.isUnassignedStorage()) {
-            return null;
-        }
-        String reg = registerName(storage);
-        if (reg != null) {
-            return "To rename this register temporary: 1) create a "
-                + "stored register variable: `function variable "
-                + "add-register --register " + reg + " --name <NAME>`; "
-                + "2) rename it by its stored name: `function variable "
-                + "set-name --old-name <NAME> --new-name <NEW>`. "
-                + "The stored name shows in the GUI listing view; the "
-                + "decompiler C output's display name may not change "
-                + "because this HighSymbol has no database backing.";
-        }
-        if (storage.hasStackStorage()) {
-            // The user asked specifically to include the actual stack
-            // offset (and not the decompiler's "Stack[-0x4]" print form)
-            // so they can copy-paste the add-stack command directly.
-            // `getStackOffset()` throws on non-stack storage; we
-            // already gated on `hasStackStorage()`.
-            int offset = storage.getStackOffset();
-            return "To rename this stack temporary: 1) create a "
-                + "stored stack variable: `function variable "
-                + "add-stack --stack-offset=" + offset + " --name <NAME>`; "
-                + "2) rename it by its stored name: `function variable "
-                + "set-name --old-name <NAME> --new-name <NEW>`. "
-                + "(The offset is signed: pass it as a negative value for "
-                + "function-locals via `--kind local` if `add-stack` "
-                + "interprets your offset as a caller-frame parameter slot.)";
-        }
-        return null;
-    }
-
-    /**
-     * Pull the register name out of a {@link VariableStorage} that is
-     * known to be a register storage. Returns null if the storage has
-     * no register varnodes or the printable form does not look like
-     * {@code <REG>:<size>}.
-     *
-     * <p>Ghidra's {@link VariableStorage#toString()} for register
-     * storage returns the form {@code <REG>:<size>} (e.g. {@code EAX:4}
-     * on x86). We strip the {@code :<size>} suffix and return the
-     * register name, which is the exact value {@code function variable
-     * add-register --register} accepts.
-     */
-    private static String registerName(VariableStorage storage) {
-        if (!storage.isRegisterStorage()) {
-            return null;
-        }
-        String s = storage.toString();
-        int colon = s.indexOf(':');
-        if (colon > 0) {
-            return s.substring(0, colon);
-        }
-        return s.isEmpty() ? null : s;
+    /** Where to go with a name that only the decompiler knows: `set-decompiler-name`. */
+    private static String displayOnlyHint(Address funcEntry, String oldName, String newName) {
+        return "`set-name` renames stored variables only. This one exists only in the decompiler's"
+            + " output; rename it with `function variable set-decompiler-name --address " + funcEntry
+            + " --decompiler-name " + oldName + " --name " + newName + "` (the GUI's Rename Variable)."
+            + " The new name persists across decompiles.";
     }
 
     /**

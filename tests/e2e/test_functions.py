@@ -86,6 +86,42 @@ class Functions(E2ETest):
         self.assertNotIn("param_1", code)
 
 
+class DecompilerOnlyVariables(E2ETest):
+    """Names that exist only in the decompiler output (iVar1, ...) can be renamed, and stay renamed."""
+
+    def setUp(self):
+        self.program = self.srv.fresh_program(analyze=True)
+        self.f = ("--file", self.program)
+        self.at = ("--address", hx(SYM["twice"]))
+
+    def code(self):
+        return self.ok("function", "decompile", *self.f, "--function", "twice").out
+
+    def test_a_temporary_is_renamed_and_the_name_persists(self):
+        self.assertIn("iVar2 = helper(", self.code())
+        self.ok("function", "variable", "set-decompiler-name", *self.f, *self.at,
+                "--decompiler-name", "iVar2", "--name", "second")
+        self.assertIn("second = helper(", self.code())
+        # Another edit and another decompile later it is still there.
+        self.ok("function", "variable", "set-decompiler-name", *self.f, *self.at,
+                "--decompiler-name", "iVar1", "--name", "first")
+        code = self.code()
+        self.assertIn("first = helper(", code)
+        self.assertIn("second = helper(", code)
+
+    def test_set_name_points_at_the_verb_that_works(self):
+        r = self.fails("function", "variable", "set-name", *self.f, *self.at,
+                       "--old-name", "iVar1", "--new-name", "first", mentions="Variable not found")
+        self.assertIn("function variable set-decompiler-name --address %08x --decompiler-name iVar1 --name first"
+                      % SYM["twice"], r.text)
+        self.assertNotIn("add-register", r.text)
+
+    def test_an_unknown_name_lists_the_real_ones(self):
+        r = self.fails("function", "variable", "set-decompiler-name", *self.f, *self.at,
+                       "--decompiler-name", "nope", "--name", "x", mentions="not found")
+        self.assertIn("iVar1", r.text)
+
+
 class UndefinedCode(E2ETest):
     """Code that nothing has disassembled yet: `function create` and `memory disassemble`."""
 
