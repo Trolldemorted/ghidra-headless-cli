@@ -116,6 +116,7 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
         // otherwise a not-yet-used `int` could be shadowed by a user type of
         // the same name and path.
         DataType existingTarget = dtm.getDataType(cp, name);
+        EmbeddedTypes before = EmbeddedTypes.of(existingTarget);
         boolean builtIn = existingTarget != null && DataTypeOps.isBuiltIn(ctx, existingTarget);
         if (!builtIn && cp.isRoot()) {
             builtIn = ghidra.program.model.data.BuiltInDataTypeManager.getDataTypeManager()
@@ -179,8 +180,8 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
                 return RpcResponse.error("addDataType returned null for '"
                     + parsed.getName() + "'.");
             }
-            return new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced")
-                .withAutoNamed(result[0]);
+            return EmbeddedTypes.warn(new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced")
+                .withAutoNamed(result[0]), before, result[0]);
         }
 
         // Explicit-JSON path. Build the type piece-by-piece and add it.
@@ -228,7 +229,8 @@ public final class ReplaceDataTypeHandler implements RpcProcedure {
         if (result[0] == null) {
             return RpcResponse.error("addDataType returned null for '" + name + "'.");
         }
-        return new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced");
+        return EmbeddedTypes.warn(
+            new ShowDataTypeHandler.ConfirmResponse(dtm, result[0], "replaced"), before, result[0]);
     }
 
     private DataType createStruct(JsonObject req, String name, CategoryPath cp,

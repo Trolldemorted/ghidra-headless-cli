@@ -41,6 +41,11 @@ public final class EditDataTypeHandler implements RpcProcedure {
     @Override
     public RpcResponse execute(JsonObject req, RpcContext ctx) throws Exception {
         DataType target = DataTypeOps.requireDataTypeByPath(ctx, RpcContext.reqStr(req, "path"));
+        EmbeddedTypes before = EmbeddedTypes.of(target);
+        return EmbeddedTypes.warn(edit(req, ctx, target), before, target);
+    }
+
+    private RpcResponse edit(JsonObject req, RpcContext ctx, DataType target) throws Exception {
         if (DataTypeOps.isBuiltIn(ctx, target)) {
             return RpcResponse.error("Cannot edit built-in type '" + target.getName() + "'.");
         }

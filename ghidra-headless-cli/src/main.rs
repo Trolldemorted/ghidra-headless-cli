@@ -132,6 +132,13 @@ enum Command {
     /// External export: list entry points this program exposes to other modules
     Export(commands::export::Cmd),
     /// Dump the GUI Listings-window view (Instructions + Data) for an address range
+    ///
+    /// A structure applied in memory is followed by one row per component,
+    /// and a component that is itself a structure by rows for ITS members
+    /// (indented; `depth` in `--json`). The rows are therefore the flattened
+    /// layout, not the field list of the type: do not rebuild a data type
+    /// from them, or nested types are dissolved into their members. Read a
+    /// type's own fields with `datatype show --json` (`detail.fields`).
     Listing(commands::listing::Cmd),
     /// Static-memory labels (create/rename/delete/set-primary/list/lookup/get),
     /// raw byte reads, and applying a data type at an address (apply-type)

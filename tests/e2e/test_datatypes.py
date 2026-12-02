@@ -429,3 +429,56 @@ class FieldByOffset(E2ETest):
         self.assertEqual(self.fields(), [("pad", "char[16]", 0), ("renamed", "Inner", 16), ("last", "int", 24)])
         self.fails("datatype", "set-field-name", *self.f, "--field", "@0x99", "--name", "x",
                    mentions="No component at offset")
+
+
+class FlattenedNestedType(E2ETest):
+    """An edit that dissolves a struct embedded by value says so; size and offsets do not show it."""
+
+    FLAT = [{"name": "s0", "type": "int"}, {"name": "s1", "type": "int"}, {"name": "own", "type": "int"}]
+
+    def setUp(self):
+        self.program = self.srv.fresh_program()
+        self.f = ("--file", self.program)
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Base",
+                "--definition", "struct Base { int s0; int s1; };")
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Derived",
+                "--definition", "struct Derived { Base base; int own; };")
+
+    def assert_warned(self, r):
+        self.assertIn("no longer embeds 1 nested type(s)", r.err)
+        self.assertIn("field 'base' of type /Base (offset 0x0, 8 bytes), now 2 separate field(s)", r.err)
+        self.assertIn("It had 2 field(s) and now has 3", r.err)
+        self.assertIn("datatype show --json", r.err)
+        self.assertIn("size 0xc", r.text)  # same size as before: nothing else gives it away
+
+    def test_edit_replace_fields(self):
+        self.assert_warned(self.ok("datatype", "edit", *self.f, "--path", "/Derived", "--replace-fields",
+                                   "--add-fields", json.dumps(self.FLAT)))
+
+    def test_edit_by_definition(self):
+        self.assert_warned(self.ok("datatype", "edit", *self.f, "--path", "/Derived",
+                                   "--definition", "struct Derived { int s0; int s1; int own; };"))
+
+    def test_replace(self):
+        self.assert_warned(self.ok("datatype", "replace", *self.f, "--path", "/Derived", "--kind", "struct",
+                                   "--fields", json.dumps(self.FLAT)))
+        self.assert_warned(self.ok("datatype", "replace", *self.f, "--kind", "struct", "--name", "Derived",
+                                   "--definition", "struct Derived { Base base; int own; };") and
+                           self.ok("datatype", "replace", *self.f, "--kind", "struct", "--name", "Derived",
+                                   "--definition", "struct Derived { int s0; int s1; int own; };"))
+
+    def test_keeping_the_nested_type_is_quiet(self):
+        for args in (("--replace-fields", "--add-fields",
+                      json.dumps([{"name": "renamed", "type": "Base"}, {"name": "own", "type": "int"},
+                                  {"name": "more", "type": "int"}])),
+                     ("--definition", "struct Derived { int first; Base moved[2]; };"),
+                     ("--add-fields", json.dumps([{"name": "tail", "type": "char"}]))):
+            r = self.ok("datatype", "edit", *self.f, "--path", "/Derived", *args)
+            self.assertNotIn("no longer embeds", r.err)
+
+    def test_a_pointer_to_a_struct_is_not_an_embedding(self):
+        self.ok("datatype", "create", *self.f, "--kind", "struct", "--name", "Ptr",
+                "--definition", "struct Ptr { Base *p; int own; };")
+        r = self.ok("datatype", "edit", *self.f, "--path", "/Ptr", "--replace-fields",
+                    "--add-fields", json.dumps([{"name": "p", "type": "void *"}]))
+        self.assertNotIn("no longer embeds", r.err)
